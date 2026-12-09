@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.5 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.6 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.5';
+const VERSION = '0.1.6';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -121,6 +121,10 @@ async function extended() {
 }
 
 const COLORS = { red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255], white: [255, 255, 255], orange: [255, 90, 0] };
+// palette test (0.1.6): many lights showed nothing for pure green [0,255,0]; which mixes do they take?
+const PALETTE = [['1 red', [255, 0, 0]], ['2 green', [0, 255, 0]], ['3 green 128', [0, 128, 0]], ['4 green+white', [60, 255, 60]],
+    ['5 lime', [128, 255, 0]], ['6 yellow', [255, 255, 0]], ['7 cyan', [0, 255, 255]], ['8 blue', [0, 0, 255]],
+    ['9 purple', [160, 0, 255]], ['10 orange', [255, 90, 0]], ['11 white', [255, 255, 255]]];
 let did = [0xDA, 0x5E];            // switched to E3 D1 if the BDC refuses DA 5E as unknown
 async function set(id, rgb, sec, on) {
     const d = did.concat([id & 31, on === false ? 0 : 1, 100, rgb[0], rgb[1], rgb[2], Math.max(0, Math.min(254, sec | 0))]);
@@ -180,20 +184,19 @@ async function speed(id, n) {
     }
 }
 
-// colour change: red, blue, green, white, each held gapMs. On the car a new colour sent while a light is on is not
-// taken (0.1.4: ID 0 stayed red; one ID went off), so each change is off, then on with the new colour.
+// palette: each colour in turn, held gapMs, off before each new one (a new colour while on is not taken on the car).
+// The screen shows the colour's number and name while it is on.
 async function colours(id, gapMs) {
-    const seq = ['red', 'blue', 'green', 'white', 'red', 'blue'];
-    for (let i = 0; i < seq.length && !stopFlag; i++) {
-        now = 'colours ID ' + id + ': ' + seq[i] + ' (' + (i + 1) + '/' + seq.length + ')'; push();
+    for (let i = 0; i < PALETTE.length && !stopFlag; i++) {
+        now = 'ID ' + id + ' colour ' + PALETTE[i][0] + ' (' + PALETTE[i][1].join(',') + ')'; push();
         const t = Date.now();
-        if (i > 0) await set(id, COLORS[seq[i]], 0, false);
-        const r = await set(id, COLORS[seq[i]], 10);
-        if (!r.ok) { result('colours stopped: ' + r.text); break; }
+        if (i > 0) await set(id, PALETTE[i][1], 0, false);
+        const r = await set(id, PALETTE[i][1], 10);
+        if (!r.ok) { result('palette stopped: ' + r.text); break; }
         await sleep(Math.max(0, gapMs - (Date.now() - t)));
     }
     await set(id, COLORS.red, 0, false);
-    result('colours ID ' + id + ' every ' + gapMs + ' ms (off, then the new colour): red blue green white red blue sent');
+    result('palette ID ' + id + ': 11 colours, ' + gapMs + ' ms each');
 }
 
 // turn signal rhythm: on (amber) / off, period 640 ms, n blinks; reports how close the timing got
@@ -268,7 +271,7 @@ function command(m) {
     if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec, !!m.alone));
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
     else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
-    else if (m.cmd === 'colours') run('colours', () => colours(id, Math.max(300, Math.min(5000, m.gap || 1000))));
+    else if (m.cmd === 'colours') run('colours', () => colours(id, Math.max(300, Math.min(5000, Math.max(2500, m.gap || 2500)))));
     else if (m.cmd === 'blink') run('blink', () => blink(id, Math.max(2, Math.min(30, m.n || 10))));
     else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);

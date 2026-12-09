@@ -37,3 +37,4 @@ Groups for the app:
 - Red/blue every ~200-290 ms on one ID: red showed, then the light went off and blue never showed.
 - 0.1.4: blink (on 320 ms / off 320 ms, orange) works on one ID and on ID 0. A new colour sent while the light is on is not taken: ID 0 stayed red, a single ID went off after red.
 - 0.1.5: colour change = off, then on with the new colour: works on a single ID. On ID 0 some lights missed a change (green did not come on in a few), so ID 0 is not reliable for colour changes (repeat it, or address the IDs one by one).
+- 0.1.5: pure green [0,255,0] shows nothing on quite a lot of the lights (also when sent to one ID).
