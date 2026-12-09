@@ -1,0 +1,16 @@
+This repository is multi-licensed.
+
+1) native/ker-ambient/ambient.js and the docs: Mozilla Public License 2.0 (MPL-2.0),
+   https://www.mozilla.org/en-US/MPL/2.0/  (SPDX header in each file).
+
+2) native/ker-ambient/tasu.js: MIT. Based on bimmer-lab apps/kit/runtime/diag.js,
+   Copyright (c) 2026 cauliflowermossgrape. Full text: native/ker-ambient/LICENSE-MIT.
+
+3) app/ker_ambient_test/**: GPL-3.0-or-later (based on carplay_map_toggle,
+   Copyright (C) 2026 Isaak), https://www.gnu.org/licenses/gpl-3.0.html
+
+No BMW software is included. The light job layout comes from the public BDC_G11
+SGBD description (job LAYERING_LIN_EIN, DID 0xDA5E).
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. Sending diagnostic
+requests to a vehicle's control units is at your own risk.

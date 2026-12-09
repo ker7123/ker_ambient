@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "ker_ambient_test",
+  "version": "0.1.0",
+  "tree": "ker_ambient_test@0.1.0",
+  "modules": [
+    "src/app.js",
+    "src/control.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/logging/logging"
+  ]
+}

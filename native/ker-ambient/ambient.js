@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MPL-2.0
+// ker-ambient 0.1.0 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
+//
+// How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
+//   [ID 0..31] [on 1 / off 0] [brightness 0..100] [red] [green] [blue] [seconds 0..254]
+// (BDC_G11 SGBD, which lists the G02). The BDC shows the colour for that many seconds, then the light goes back to
+// normal by itself. Some cars use 2E E3 D1 with the same bytes (BDC_G05); tried when DA 5E is refused.
+// Sent over the head unit's own diagnostic transport (tasu.js). Nothing else is written: only the requests in
+// ALLOWED below can leave this service.
+//
+// Control: /dev/shm/ker-ambient/ctl.sock (newline JSON), used by the centre screen app "Ambient test":
+//   app -> service {"cmd":"status"} | {"cmd":"light", id, color, sec} | {"cmd":"sweep", from, to, sec, color}
+//                  | {"cmd":"speed", id, n} | {"cmd":"stop"}
+//   service -> app {"ev":"status", version, link, session, did, task, now, lines: [last results], answered: [ids]}
+// Log: /var/opt/ker-ambient/log/ambient.log; results of the tests: /var/opt/ker-ambient/results.txt
+'use strict';
+const fs = require('fs'), path = require('path'), net = require('net');
+const { Tasu, hex, hexs } = require('./tasu');
+
+const VERSION = '0.1.0';
+const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
+const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
+const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
+const CTL = process.env.KER_AMBIENT_CTL || '/dev/shm/ker-ambient/ctl.sock';
+const BDC = 0x40;
+const IFACE = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
+const INST = 'SystemFunctionsInternalTasuInst1';
+
+/* ------------------------------------------------------------------ log */
+function mkdirs(d) { try { fs.mkdirSync(d); } catch (e) { if (e.code === 'ENOENT') { mkdirs(path.dirname(d)); fs.mkdirSync(d); } else if (e.code !== 'EEXIST') throw e; } }
+const LOGDIR = path.join(STATE, 'log'), LOG = path.join(LOGDIR, 'ambient.log'), RESULTS = path.join(STATE, 'results.txt');
+try { mkdirs(LOGDIR); } catch (e) {}
+function log(s) {
+    const line = new Date().toISOString() + ' ' + s + '\n';
+    try {
+        let size = 0; try { size = fs.statSync(LOG).size; } catch (e) {}
+        if (size > 512 * 1024) { try { fs.renameSync(LOG, LOG + '.1'); } catch (e) {} }
+        fs.appendFileSync(LOG, line);
+    } catch (e) {}
+    if (process.env.KER_AMBIENT_FAKE) process.stdout.write(line);
+}
+const lines = [];   // last results, shown on the centre screen
+function result(s) {
+    log('RESULT ' + s);
+    lines.unshift(s); if (lines.length > 6) lines.pop();
+    try { fs.appendFileSync(RESULTS, new Date().toISOString() + ' ' + s + '\n'); } catch (e) {}
+    push();
+}
+log('ker-ambient ' + VERSION + ' starting');
+
+/* ------------------------------------------------------------------ the transport */
+let link = null, linkState = 'starting';
+function connect() {
+    if (process.env.KER_AMBIENT_FAKE) { link = require('./fake_bdc').link(log); linkState = 'up (fake)'; return Promise.resolve(); }
+    let someip, db;
+    try { someip = require(SOMEIP_NODE); } catch (e) { linkState = 'no someip.node'; log(linkState + ': ' + e.message); return Promise.resolve(); }
+    try { db = JSON.parse(fs.readFileSync(CATALOG, 'utf8')); } catch (e) { linkState = 'no catalog'; log(linkState + ': ' + e.message); return Promise.resolve(); }
+    const I = db.interfaces || db;
+    if (!I[IFACE]) { linkState = 'no TASU in the catalog'; log(linkState); return Promise.resolve(); }
+    // BMW's own proxy config generator from the MainApp bundle (as ker-drive-logger / ker-cluster use it)
+    let cfg;
+    try {
+        const text = fs.readFileSync('/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js', 'utf8');
+        const m = /"someip-interfaces-generator\/IFConfigGenerator(?:\.js)?":(\d+)/.exec(text);
+        const tail = /,\{\},\[\d+\]\)\s*;?\s*$/;
+        if (!m || !tail.test(text)) throw new Error('generator not found');
+        const gen = new Function('require', 'return ' + text.replace(tail, ',{},[])'))(require)(m[1]);
+        const one = { proxies: {}, providers: {} };
+        one.proxies[IFACE] = { instances: INST, methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
+        const out = gen.generate(db, one);
+        cfg = out[IFACE] || out[Object.keys(out)[0]];
+    } catch (e) { linkState = 'config: ' + e.message; log(linkState); return Promise.resolve(); }
+    let chain = Promise.resolve();
+    const tick = (fn) => { const r = chain.then(() => new Promise((res, rej) => setImmediate(() => { try { Promise.resolve(fn()).then(res, rej); } catch (e) { rej(e); } }))); chain = r.catch(() => {}); return r; };
+    return tick(() => someip.buildProxy(cfg, INST).then((p) => p.init().then(() => p))).then((p) => {
+        link = {
+            call: (m, params, ms) => tick(() => p.callMethod(m, params, ms)),
+            onEvent: (name, fn) => tick(() => p.subscribe({ name: name, onReceive: (v) => { try { fn(v); } catch (e) { log(name + ': ' + e); } } }))
+                .catch((e) => log('subscribe ' + name + ': ' + (e && e.message || e))),
+        };
+        linkState = 'up';
+        tick(() => { try { return p.subscribeToAvailability((a) => { linkState = a ? 'up' : 'up, provider gone'; push(); }); } catch (e) { return null; } });
+        log('TASU proxy up');
+    }, (e) => { linkState = 'proxy: ' + (e && e.message || e); log(linkState); });
+}
+
+/* ------------------------------------------------------------------ requests (only these can leave) */
+const ALLOWED = (sid, d) =>
+    (sid === 0x2E && ((d[0] === 0xDA && d[1] === 0x5E) || (d[0] === 0xE3 && d[1] === 0xD1)) && d.length === 9) ||
+    (sid === 0x22 && d.length === 2) ||               // reads
+    (sid === 0x10 && d.length === 1 && (d[0] === 0x01 || d[0] === 0x03)) ||   // default / extended session
+    (sid === 0x3E && d.length === 1 && d[0] === 0x80);                      // tester present, no reply
+const NRC = { 0x11: 'service not supported', 0x12: 'sub-function not supported', 0x13: 'bad length', 0x21: 'busy',
+    0x22: 'conditions not correct', 0x31: 'out of range', 0x33: 'security access denied', 0x7E: 'not in this session',
+    0x7F: 'not in this session' };
+let tasu = null;
+async function req(sid, data, ms) {
+    if (!ALLOWED(sid, data)) throw new Error('not allowed: ' + hex(sid) + ' ' + hexs(data));
+    if (!tasu) throw new Error('no diagnostic link (' + linkState + ')');
+    const r = await tasu.request(BDC, sid, data, ms);
+    const u = r.uds;
+    r.ok = !!u && u[0] === sid + 0x40;
+    r.nrc = u && u[0] === 0x7F ? u[2] : null;
+    r.text = r.ok ? 'OK' : r.nrc != null ? 'refused ' + hex(r.nrc) + ' (' + (NRC[r.nrc] || '?') + ')' : u ? 'odd reply ' + hexs(u) : 'no reply (' + r.verdict + ')';
+    log(hex(sid) + ' ' + hexs(data) + ' -> ' + (u ? hexs(u) : '-') + ' ' + r.ms + ' ms ' + r.verdict);
+    return r;
+}
+
+// extended session, kept open with tester present while a test runs (the BDC drops back to default after ~5 s alone)
+let session = 'default', keep = null;
+async function extended() {
+    const r = await req(0x10, [0x03]);
+    if (r.ok) { session = 'extended'; if (!keep) keep = setInterval(() => { if (!task) { clearInterval(keep); keep = null; session = 'default'; push(); return; } req(0x3E, [0x80], 300).catch(() => {}); }, 2000); }
+    result('extended session: ' + r.text);
+    return r.ok;
+}
+
+const COLORS = { red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255], white: [255, 255, 255], orange: [255, 90, 0] };
+let did = [0xDA, 0x5E];            // switched to E3 D1 if the BDC refuses DA 5E as unknown
+async function set(id, rgb, sec, on) {
+    const d = did.concat([id & 31, on === false ? 0 : 1, 100, rgb[0], rgb[1], rgb[2], Math.max(0, Math.min(254, sec | 0))]);
+    let r = await req(0x2E, d);
+    if (!r.ok && (r.nrc === 0x7E || r.nrc === 0x7F || r.nrc === 0x22) && session !== 'extended') {
+        if (await extended()) r = await req(0x2E, d);
+    }
+    if (!r.ok && r.nrc === 0x31 && did[0] === 0xDA && id === 1) {   // DA 5E unknown here: the other layering job
+        const other = [0xE3, 0xD1].concat(d.slice(2));
+        const r2 = await req(0x2E, other);
+        if (r2.ok || r2.nrc !== 0x31) { did = [0xE3, 0xD1]; result('using 2E E3 D1 (DA 5E: ' + r.text + ')'); return r2; }
+    }
+    return r;
+}
+
+/* ------------------------------------------------------------------ tests */
+let task = null, now = '', stopFlag = false;
+const answered = new Set();
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+async function light(id, color, sec) {
+    const rgb = COLORS[color] || COLORS.red;
+    now = 'ID ' + id + ' ' + color; push();
+    const r = await set(id, rgb, sec || 5);
+    if (r.ok) answered.add(id);
+    result('ID ' + id + ' ' + color + ' ' + (sec || 5) + ' s: ' + r.text + ' (' + r.ms + ' ms)');
+}
+
+async function sweep(from, to, sec, color) {
+    const rgb = COLORS[color] || COLORS.green;
+    let ok = 0, refused = 0;
+    for (let id = from; id <= to && !stopFlag; id++) {
+        now = 'sweep: ID ' + id + ' of ' + from + '-' + to; push();
+        const r = await set(id, rgb, sec + 1);
+        log('sweep ID ' + id + ': ' + r.text);
+        if (r.ok) { ok++; answered.add(id); } else refused++;
+        await sleep(r.ok ? sec * 1000 : 200);
+        if (r.ok) await set(id, rgb, 0, false);   // back to normal before the next one
+    }
+    result('sweep ' + from + '-' + to + (stopFlag ? ' (stopped)' : '') + ': ' + ok + ' answered OK [' + Array.from(answered).sort((a, b) => a - b).join(',') + '], ' + refused + ' refused');
+}
+
+async function speed(id, n) {
+    const ms = [];
+    for (let i = 0; i < n && !stopFlag; i++) {
+        now = 'speed test ' + (i + 1) + '/' + n; push();
+        const r = await set(id, i % 2 ? COLORS.blue : COLORS.red, 5);
+        if (!r.ok) { result('speed test stopped at ' + (i + 1) + ': ' + r.text); break; }
+        ms.push(r.ms);
+    }
+    await set(id, COLORS.red, 0, false);
+    if (ms.length) {
+        const avg = Math.round(ms.reduce((a, b) => a + b, 0) / ms.length);
+        result('speed ID ' + id + ': ' + ms.length + ' changes, avg ' + avg + ' ms, min ' + Math.min.apply(null, ms) + ', max ' + Math.max.apply(null, ms) + ' (about ' + (1000 / avg).toFixed(1) + ' per second)');
+    }
+}
+
+async function allOff() {
+    for (const id of Array.from(answered)) await set(id, COLORS.red, 0, false).catch(() => {});
+}
+
+function run(name, fn) {
+    if (task) { result('busy with ' + task + ', press Stop first'); return; }
+    task = name; stopFlag = false; push();
+    fn().catch((e) => result(name + ' failed: ' + (e && e.message || e))).then(() => { task = null; now = ''; push(); });
+}
+
+async function probe() {
+    // first contact: which session, and the BDC's own ambient light status (read only)
+    const s = await req(0x22, [0xF1, 0x86]).catch((e) => ({ text: String(e.message || e) }));
+    result('BDC session read: ' + s.text + (s.ok ? ' (' + hexs(s.uds.slice(3)) + ')' : ''));
+    const a = await req(0x22, [0xD5, 0xD3]).catch((e) => ({ text: String(e.message || e) }));
+    result('BDC ambient status: ' + a.text + (a.ok ? ' (' + hexs(a.uds.slice(3)) + ')' : ''));
+}
+
+/* ------------------------------------------------------------------ control socket */
+const clients = new Set();
+function status() {
+    return { ev: 'status', version: VERSION, link: linkState, session: session, did: hexs(did), task: task, now: now,
+        lines: lines, answered: Array.from(answered).sort((a, b) => a - b) };
+}
+function push() { const s = JSON.stringify(status()) + '\n'; clients.forEach((c) => { try { c.write(s); } catch (e) {} }); }
+function command(m) {
+    const id = Math.max(0, Math.min(31, m.id | 0));
+    if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec));
+    else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
+    else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
+    else if (m.cmd === 'probe') run('probe', probe);
+    else if (m.cmd === 'stop') {
+        stopFlag = true;
+        const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
+        wait().then(() => run('all off', () => allOff().then(() => result('all lights back to normal'))));
+    }
+}
+(function control() {
+    try { mkdirs(path.dirname(CTL)); } catch (e) {}
+    try { fs.unlinkSync(CTL); } catch (e) {}
+    const srv = net.createServer((c) => {
+        clients.add(c);
+        c.on('error', () => {}); c.on('close', () => clients.delete(c));
+        let b = '';
+        c.on('data', (d) => {
+            b += d.toString('utf8'); let i;
+            while ((i = b.indexOf('\n')) >= 0) {
+                const l = b.slice(0, i).trim(); b = b.slice(i + 1);
+                let m = null; try { m = JSON.parse(l); } catch (e) {}
+                if (m && m.cmd && m.cmd !== 'status') { log('command ' + l); command(m); }
+                try { c.write(JSON.stringify(status()) + '\n'); } catch (e) {}
+            }
+        });
+        try { c.write(JSON.stringify(status()) + '\n'); } catch (e) {}
+    });
+    srv.on('error', (e) => log('control: ' + (e && e.message || e)));
+    srv.listen(CTL, () => {
+        try {
+            const g = fs.readFileSync('/etc/group', 'utf8').split('\n').find((x) => x.indexOf('tm_oap_app:') === 0);
+            if (g) fs.chownSync(CTL, 0, parseInt(g.split(':')[2], 10));
+            fs.chmodSync(CTL, parseInt('660', 8));
+        } catch (e) { log('control perm: ' + (e && e.message || e)); }
+        log('control socket ' + CTL);
+    });
+    setInterval(push, 2000);
+})();
+
+connect().then(() => {
+    if (link) { tasu = new Tasu(link, log); run('probe', probe); }
+    push();
+});
+process.on('SIGTERM', () => { stopFlag = true; log('stopping'); allOff().catch(() => {}).then(() => process.exit(0)); setTimeout(() => process.exit(0), 3000); });
