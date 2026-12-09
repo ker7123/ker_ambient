@@ -10,8 +10,8 @@ Seen by eye with Ambient test 0.1.1 (one ID at a time). LHD: driver = left.
 | 4 | rear right door, bottom |
 | 5 | rear right door, middle |
 | 6 | rear right door, top |
-| 7 | not seen |
-| 8 | front row footwell light (11 = driver footwell) |
+| 7 | rear right footwell |
+| 8 | passenger (front right) footwell |
 | 9 | centre console, light low on the centre stack |
 | 10 | front row, passenger side, top (dashboard) |
 | 11 | driver footwell |
@@ -21,7 +21,7 @@ Seen by eye with Ambient test 0.1.1 (one ID at a time). LHD: driver = left.
 | 15 | rear left door, bottom |
 | 16 | rear left door, middle |
 | 17 | rear left door, top |
-| 18 | not seen |
+| 18 | not seen (maybe rear left footwell) |
 | 19 | not seen |
 | 20-30 | nothing changes |
 
