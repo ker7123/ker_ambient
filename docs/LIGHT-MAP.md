@@ -40,3 +40,6 @@ Groups for the app:
 - 0.1.5: pure green [0,255,0] shows nothing on quite a lot of the lights (also when sent to one ID).
 - Pure green shows on: the door tops (3, 6, 14, 17) and the rear footwells (7, 18). Not on the others (door bottom/middle 1 2 4 5 12 13 15 16, front footwells 8 11, centre 9 10): likely a different LED module with fewer colours. Palette test (0.1.6) to find what they show.
 - 0.1.6 palette test on a lower light: green does show. So the missing green earlier was most likely a light still on (step: 30 s) taking no new colour, not the module. Rule for the app: always off before a new colour.
+- Palette video, front passenger door with the door lines and footwell (2026-12-10 01:00): red OK; green 255 = dark (only the top line showed it); green 128 OK;
+  60,255,60 -> purple; lime 128,255,0 -> red; yellow 255,255,0 -> red; cyan 0,255,255 -> blue; blue OK; purple OK; orange 255,90,0 OK; white 255,255,255 -> purple.
+  So on these modules a green value of 255 is lost (as if 0), green 128 works; red and blue take 255. Rule for the app: keep green at or below 128 until the limit is measured.
