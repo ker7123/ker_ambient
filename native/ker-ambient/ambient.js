@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.0 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.1 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -50,9 +50,9 @@ function result(s) {
 log('ker-ambient ' + VERSION + ' starting');
 
 /* ------------------------------------------------------------------ the transport */
-let link = null, linkState = 'starting';
+let link = null, linkState = 'starting', avail = false;
 function connect() {
-    if (process.env.KER_AMBIENT_FAKE) { link = require('./fake_bdc').link(log); linkState = 'up (fake)'; return Promise.resolve(); }
+    if (process.env.KER_AMBIENT_FAKE) { link = require('./fake_bdc').link(log); linkState = 'up (fake)'; avail = true; return Promise.resolve(); }
     let someip, db;
     try { someip = require(SOMEIP_NODE); } catch (e) { linkState = 'no someip.node'; log(linkState + ': ' + e.message); return Promise.resolve(); }
     try { db = JSON.parse(fs.readFileSync(CATALOG, 'utf8')); } catch (e) { linkState = 'no catalog'; log(linkState + ': ' + e.message); return Promise.resolve(); }
@@ -80,7 +80,8 @@ function connect() {
                 .catch((e) => log('subscribe ' + name + ': ' + (e && e.message || e))),
         };
         linkState = 'up';
-        tick(() => { try { return p.subscribeToAvailability((a) => { linkState = a ? 'up' : 'up, provider gone'; push(); }); } catch (e) { return null; } });
+        tick(() => { try { return p.subscribeToAvailability((a) => { avail = !!a; linkState = a ? 'up' : 'up, waiting for the diagnostic service'; log('TASU available ' + avail); push(); }); } catch (e) { avail = true; return null; } })
+            .then(() => { if (p.isAvailable && p.isAvailable()) { avail = true; linkState = 'up'; } });
         log('TASU proxy up');
     }, (e) => { linkState = 'proxy: ' + (e && e.message || e); log(linkState); });
 }
@@ -95,10 +96,13 @@ const NRC = { 0x11: 'service not supported', 0x12: 'sub-function not supported',
     0x22: 'conditions not correct', 0x31: 'out of range', 0x33: 'security access denied', 0x7E: 'not in this session',
     0x7F: 'not in this session' };
 let tasu = null;
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 async function req(sid, data, ms) {
     if (!ALLOWED(sid, data)) throw new Error('not allowed: ' + hex(sid) + ' ' + hexs(data));
     if (!tasu) throw new Error('no diagnostic link (' + linkState + ')');
-    const r = await tasu.request(BDC, sid, data, ms);
+    for (let i = 0; i < 100 && !avail; i++) await sleep(300);   // the diagnostic service comes up some time after boot
+    let r = await tasu.request(BDC, sid, data, ms);
+    if (/unavailable/i.test(r.verdict)) { await sleep(2000); r = await tasu.request(BDC, sid, data, ms); }
     const u = r.uds;
     r.ok = !!u && u[0] === sid + 0x40;
     r.nrc = u && u[0] === 0x7F ? u[2] : null;
@@ -135,7 +139,6 @@ async function set(id, rgb, sec, on) {
 /* ------------------------------------------------------------------ tests */
 let task = null, now = '', stopFlag = false;
 const answered = new Set();
-const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 async function light(id, color, sec) {
     const rgb = COLORS[color] || COLORS.red;
