@@ -35,3 +35,4 @@ Groups for the app:
 - ID 0 = every light at once, except the two rear footwells (7, 18).
 - One command takes about 200 ms (speed test: avg 199-204, min 154-164, max 204-299); sending without waiting is not faster (the transport call itself takes ~290 ms).
 - Red/blue every ~200-290 ms on one ID: red showed, then the light went off and blue never showed.
+- 0.1.4: blink (on 320 ms / off 320 ms, orange) works on one ID and on ID 0. A new colour sent while the light is on is not taken: ID 0 stayed red, a single ID went off after red.

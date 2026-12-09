@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.4 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.5 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.4';
+const VERSION = '0.1.5';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -180,18 +180,20 @@ async function speed(id, n) {
     }
 }
 
-// colour change while a light is on: red, blue, green, white, each held gapMs (does a new colour replace the old one?)
+// colour change: red, blue, green, white, each held gapMs. On the car a new colour sent while a light is on is not
+// taken (0.1.4: ID 0 stayed red; one ID went off), so each change is off, then on with the new colour.
 async function colours(id, gapMs) {
     const seq = ['red', 'blue', 'green', 'white', 'red', 'blue'];
     for (let i = 0; i < seq.length && !stopFlag; i++) {
         now = 'colours ID ' + id + ': ' + seq[i] + ' (' + (i + 1) + '/' + seq.length + ')'; push();
         const t = Date.now();
+        if (i > 0) await set(id, COLORS[seq[i]], 0, false);
         const r = await set(id, COLORS[seq[i]], 10);
         if (!r.ok) { result('colours stopped: ' + r.text); break; }
         await sleep(Math.max(0, gapMs - (Date.now() - t)));
     }
     await set(id, COLORS.red, 0, false);
-    result('colours ID ' + id + ' every ' + gapMs + ' ms: red blue green white red blue sent');
+    result('colours ID ' + id + ' every ' + gapMs + ' ms (off, then the new colour): red blue green white red blue sent');
 }
 
 // turn signal rhythm: on (amber) / off, period 640 ms, n blinks; reports how close the timing got
