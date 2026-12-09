@@ -223,6 +223,28 @@
         },
         "44": {
           "type": "button",
+          "name": "kaAll",
+          "properties": {
+            "Visible": {
+              "value": 1,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Light ID 0 (all at once?) 5 s",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "45": {
+          "type": "button",
           "name": "kaSweep",
           "properties": {
             "Visible": {
@@ -243,7 +265,7 @@
             }
           ]
         },
-        "45": {
+        "46": {
           "type": "button",
           "name": "kaSpeed",
           "properties": {
@@ -259,13 +281,35 @@
           "rows": [
             {
               "Text": {
-                "value": "Speed test on this ID",
+                "value": "Speed test",
                 "type": "Text"
               }
             }
           ]
         },
-        "46": {
+        "47": {
+          "type": "button",
+          "name": "kaFast",
+          "properties": {
+            "Visible": {
+              "value": 1,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Fast test",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "48": {
           "type": "button",
           "name": "kaStop",
           "properties": {

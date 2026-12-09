@@ -179,7 +179,12 @@ class AmbientControl extends EventEmitter {
 
     sweep() { this.ctl.send({ cmd: 'sweep', from: 1, to: 31, sec: 3, color: this.colorName() }); }
 
-    speed() { this.ctl.send({ cmd: 'speed', id: this.id, n: 20 }); }
+    speed() { this.ctl.send({ cmd: 'speed', id: Math.max(1, this.id), n: 20 }); }
+
+    fast() { this.ctl.send({ cmd: 'fast', id: Math.max(1, this.id), n: 20 }); }
+
+    /* ID 0: does the BDC take it as every light at once? */
+    lightAll() { this.ctl.send({ cmd: 'light', id: 0, color: this.colorName(), sec: 5 }); }
 
     stop() { this.ctl.send({ cmd: 'stop' }); }
 

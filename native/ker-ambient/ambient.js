@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.2 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.3 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -11,14 +11,14 @@
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON), used by the centre screen app "Ambient test":
 //   app -> service {"cmd":"status"} | {"cmd":"light", id, color, sec, alone (turn the last stepped one off)} | {"cmd":"sweep", from, to, sec, color}
-//                  | {"cmd":"speed", id, n} | {"cmd":"stop"}
+//                  | {"cmd":"speed", id, n} | {"cmd":"fast", id, n} (no waiting for answers) | {"cmd":"stop"}
 //   service -> app {"ev":"status", version, link, session, did, task, now, lines: [last results], answered: [ids]}
 // Log: /var/opt/ker-ambient/log/ambient.log; results of the tests: /var/opt/ker-ambient/results.txt
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -180,6 +180,29 @@ async function speed(id, n) {
     }
 }
 
+// back to back without waiting for each answer: how many colour changes the transport and the BDC take per second
+async function fast(id, n) {
+    let replies = 0, refused = 0;
+    const onFrame = (f) => { if (f.ecu !== BDC) return; if (f.uds[0] === 0x6E) replies++; else if (f.uds[0] === 0x7F && f.uds[1] === 0x2E) refused++; };
+    tasu.on('frame', onFrame);
+    const verdicts = {};
+    const t0 = Date.now();
+    for (let i = 0; i < n && !stopFlag; i++) {
+        now = 'fast test ' + (i + 1) + '/' + n; push();
+        const rgb = i % 2 ? COLORS.blue : COLORS.red;
+        const d = did.concat([id & 31, 1, 100, rgb[0], rgb[1], rgb[2], 5]);
+        if (!ALLOWED(0x2E, d)) break;
+        let v; try { v = await tasu._send(BDC, 0x2E, d); } catch (e) { v = 'call failed'; }
+        verdicts[v] = (verdicts[v] || 0) + 1;
+    }
+    const sent = Date.now() - t0;
+    await sleep(1500);
+    tasu.removeListener('frame', onFrame);
+    const per = Math.round(sent / n);
+    result('fast ID ' + id + ': ' + n + ' sent in ' + sent + ' ms (' + per + ' ms each, about ' + (1000 / Math.max(1, per)).toFixed(1) + ' per second); answers OK ' + replies + ', refused ' + refused + '; ' + Object.keys(verdicts).map((k) => k + ' ' + verdicts[k]).join(', '));
+    await set(id, COLORS.red, 0, false);
+}
+
 async function allOff() {
     lit = null;
     for (const id of Array.from(answered)) await set(id, COLORS.red, 0, false).catch(() => {});
@@ -211,6 +234,7 @@ function command(m) {
     if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec, !!m.alone));
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
     else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
+    else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);
     else if (m.cmd === 'stop') {
         stopFlag = true;

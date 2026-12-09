@@ -6,7 +6,7 @@
  * which light is where, and measure how fast colour changes go through. Stop puts every light
  * back to normal.
  *
- * One LT_State_Wide page: a title, five lines and seven buttons. The app connects the
+ * One LT_State_Wide page: a title, five lines and nine buttons. The app connects the
  * service's control socket while its page is visible. Rows change TEXT and ENABLED state
  * only, never visibility (ID7 caveat).
  */
@@ -26,7 +26,9 @@ const BUTTONS = {
     kaColor: (c) => c.nextColor(),
     kaLight: (c) => c.light(),
     kaSweep: (c) => c.sweep(),
+    kaAll: (c) => c.lightAll(),
     kaSpeed: (c) => c.speed(),
+    kaFast: (c) => c.fast(),
     kaStop: (c) => c.stop()
 };
 const PRESS_DEDUPE_MS = 400;
@@ -271,10 +273,11 @@ class KerAmbientTestApp extends OnlineApp {
         this._write('kaIdUp', `▶ Next ID (lights ID ${c.id >= 31 ? 1 : c.id + 1})`);
         this._write('kaColor', `Colour: ${c.colorName()}`);
         this._write('kaLight', `Light ID ${c.id} ${c.colorName()} (5 s)`);
-        this._write('kaSpeed', `Speed test on ID ${c.id} (20 changes)`);
+        this._write('kaSpeed', `Speed test on ID ${Math.max(1, c.id)} (20 changes, waits for each)`);
+        this._write('kaFast', `Fast test on ID ${Math.max(1, c.id)} (20 changes, no waiting)`);
         /* Never hide a button (ID7 caveat); disable the tests while one runs or the service is not there. */
         const free = c.connected() && !c.busy();
-        ['kaIdDown', 'kaIdUp', 'kaLight', 'kaSweep', 'kaSpeed'].forEach((name) => this._setEnabled(name, free));
+        ['kaIdDown', 'kaIdUp', 'kaLight', 'kaAll', 'kaSweep', 'kaSpeed', 'kaFast'].forEach((name) => this._setEnabled(name, free));
         this._setEnabled('kaStop', c.connected());
     }
 
