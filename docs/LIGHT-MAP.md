@@ -22,9 +22,11 @@ Seen by eye with Ambient test 0.1.1 (one ID at a time). LHD: driver = left.
 | 16 | rear left door, middle |
 | 17 | rear left door, top |
 | 18 | rear left footwell |
-| 19 | not seen |
-| 20-30 | nothing changes |
+| 19-31 | nothing changes (no light there) |
 
 Groups for the app:
 - right side (turn signal right, blind spot right): 1 2 3 (front) + 4 5 6 (rear)
 - left side: 12 13 14 (front) + 15 16 17 (rear)
+- footwells: 8 front right, 7 rear right, 11 front left, 18 rear left
+- centre: 9 centre stack low, 10 dashboard passenger side top
+- 18 lights in all: IDs 1-18
