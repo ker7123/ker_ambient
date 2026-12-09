@@ -181,6 +181,15 @@ class AmbientControl extends EventEmitter {
 
     speed() { this.ctl.send({ cmd: 'speed', id: Math.max(1, this.id), n: 20 }); }
 
+    /* colour changes on the chosen ID (ID 0 = all) every 1 s */
+    colours() { this.ctl.send({ cmd: 'colours', id: this.id, gap: 1000 }); }
+
+    /* turn signal rhythm on the chosen ID (ID 0 = all) */
+    blink() { this.ctl.send({ cmd: 'blink', id: this.id, n: 10 }); }
+
+    /* choose ID 0 (all at once) for the colour and blink tests */
+    pickAll() { this.id = 0; this.emit('change'); }
+
     fast() { this.ctl.send({ cmd: 'fast', id: Math.max(1, this.id), n: 20 }); }
 
     /* ID 0: does the BDC take it as every light at once? */

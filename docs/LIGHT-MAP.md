@@ -30,3 +30,8 @@ Groups for the app:
 - footwells: 8 front right, 7 rear right, 11 front left, 18 rear left
 - centre: 9 centre stack low, 10 dashboard passenger side top
 - 18 lights in all: IDs 1-18
+
+## ID 0 and speed (2026-12-10, ker-ambient 0.1.3)
+- ID 0 = every light at once, except the two rear footwells (7, 18).
+- One command takes about 200 ms (speed test: avg 199-204, min 154-164, max 204-299); sending without waiting is not faster (the transport call itself takes ~290 ms).
+- Red/blue every ~200-290 ms on one ID: red showed, then the light went off and blue never showed.

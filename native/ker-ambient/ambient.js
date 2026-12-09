@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.3 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.4 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.3';
+const VERSION = '0.1.4';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -180,6 +180,38 @@ async function speed(id, n) {
     }
 }
 
+// colour change while a light is on: red, blue, green, white, each held gapMs (does a new colour replace the old one?)
+async function colours(id, gapMs) {
+    const seq = ['red', 'blue', 'green', 'white', 'red', 'blue'];
+    for (let i = 0; i < seq.length && !stopFlag; i++) {
+        now = 'colours ID ' + id + ': ' + seq[i] + ' (' + (i + 1) + '/' + seq.length + ')'; push();
+        const t = Date.now();
+        const r = await set(id, COLORS[seq[i]], 10);
+        if (!r.ok) { result('colours stopped: ' + r.text); break; }
+        await sleep(Math.max(0, gapMs - (Date.now() - t)));
+    }
+    await set(id, COLORS.red, 0, false);
+    result('colours ID ' + id + ' every ' + gapMs + ' ms: red blue green white red blue sent');
+}
+
+// turn signal rhythm: on (amber) / off, period 640 ms, n blinks; reports how close the timing got
+async function blink(id, n) {
+    const late = [];
+    const t0 = Date.now();
+    for (let i = 0; i < n && !stopFlag; i++) {
+        now = 'blink ID ' + id + ' ' + (i + 1) + '/' + n; push();
+        const on = t0 + i * 640, off = on + 320;
+        await sleep(Math.max(0, on - Date.now()));
+        let r = await set(id, COLORS.orange, 2);
+        late.push(Date.now() - on);
+        if (!r.ok) { result('blink stopped: ' + r.text); break; }
+        await sleep(Math.max(0, off - Date.now()));
+        r = await set(id, COLORS.orange, 0, false);
+        late.push(Date.now() - off);
+    }
+    result('blink ID ' + id + ': ' + n + ' x 640 ms, each command done ' + Math.min.apply(null, late) + '-' + Math.max.apply(null, late) + ' ms after its time');
+}
+
 // back to back without waiting for each answer: how many colour changes the transport and the BDC take per second
 async function fast(id, n) {
     let replies = 0, refused = 0;
@@ -234,6 +266,8 @@ function command(m) {
     if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec, !!m.alone));
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
     else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
+    else if (m.cmd === 'colours') run('colours', () => colours(id, Math.max(300, Math.min(5000, m.gap || 1000))));
+    else if (m.cmd === 'blink') run('blink', () => blink(id, Math.max(2, Math.min(30, m.n || 10))));
     else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);
     else if (m.cmd === 'stop') {

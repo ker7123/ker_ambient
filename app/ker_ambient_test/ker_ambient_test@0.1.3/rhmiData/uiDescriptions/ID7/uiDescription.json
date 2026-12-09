@@ -179,6 +179,28 @@
         },
         "42": {
           "type": "button",
+          "name": "kaAll",
+          "properties": {
+            "Visible": {
+              "value": 1,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Choose ID 0 (all at once)",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "43": {
+          "type": "button",
           "name": "kaColor",
           "properties": {
             "Visible": {
@@ -199,7 +221,7 @@
             }
           ]
         },
-        "43": {
+        "44": {
           "type": "button",
           "name": "kaLight",
           "properties": {
@@ -221,9 +243,9 @@
             }
           ]
         },
-        "44": {
+        "45": {
           "type": "button",
-          "name": "kaAll",
+          "name": "kaColours",
           "properties": {
             "Visible": {
               "value": 1,
@@ -237,13 +259,35 @@
           "rows": [
             {
               "Text": {
-                "value": "Light ID 0 (all at once?) 5 s",
+                "value": "Colour change test",
                 "type": "Text"
               }
             }
           ]
         },
-        "45": {
+        "46": {
+          "type": "button",
+          "name": "kaBlink",
+          "properties": {
+            "Visible": {
+              "value": 1,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Blink test",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "47": {
           "type": "button",
           "name": "kaSweep",
           "properties": {
@@ -265,7 +309,7 @@
             }
           ]
         },
-        "46": {
+        "48": {
           "type": "button",
           "name": "kaSpeed",
           "properties": {
@@ -287,7 +331,7 @@
             }
           ]
         },
-        "47": {
+        "49": {
           "type": "button",
           "name": "kaFast",
           "properties": {
@@ -309,7 +353,7 @@
             }
           ]
         },
-        "48": {
+        "50": {
           "type": "button",
           "name": "kaStop",
           "properties": {
