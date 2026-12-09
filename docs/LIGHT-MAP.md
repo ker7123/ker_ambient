@@ -21,7 +21,7 @@ Seen by eye with Ambient test 0.1.1 (one ID at a time). LHD: driver = left.
 | 15 | rear left door, bottom |
 | 16 | rear left door, middle |
 | 17 | rear left door, top |
-| 18 | not seen (maybe rear left footwell) |
+| 18 | rear left footwell |
 | 19 | not seen |
 | 20-30 | nothing changes |
 
