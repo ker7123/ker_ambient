@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Based on ker_cluster_toggle/src/app.js (ker7123; from carplay_map_toggle, Copyright (C) 2026 Isaak)
 /**
- * ker_ambient_test - "Ambient test": one iDrive 7 (ID7) page to try the ambient light colour
+ * ker_ambient_test - "Ambient test": turns the turn signal light (ker-ambient 0.2.0) on or off, and tries the ambient light colour
  * control of ker-ambient: step through the light IDs one at a time (each lit alone for 30 s), pick a colour, light it for 5 s, sweep IDs 1-31 to see
  * which light is where, and measure how fast colour changes go through. Stop puts every light
  * back to normal.
  *
- * One LT_State_Wide page: a title, five lines and eleven buttons. The app connects the
+ * One LT_State_Wide page: a title, five lines and twelve buttons (the first: turn signal light on/off). The app connects the
  * service's control socket while its page is visible. Rows change TEXT and ENABLED state
  * only, never visibility (ID7 caveat).
  */
@@ -21,6 +21,7 @@ const logger = logging.getSDKLogger();
 const STATE_NAME = 'ST_OnlineApps_KerAmbientTest';
 const LINES = ['kaState', 'kaNow', 'kaRes1', 'kaRes2', 'kaRes3'];
 const BUTTONS = {
+    kaTurn: (c) => c.turnToggle(),
     kaIdDown: (c) => c.idDown(),
     kaIdUp: (c) => c.idUp(),
     kaColor: (c) => c.nextColor(),
@@ -275,6 +276,8 @@ class KerAmbientTestApp extends OnlineApp {
         this._write('kaIdUp', `▶ Next ID (lights ID ${c.id >= 31 ? 1 : c.id + 1})`);
         this._write('kaColor', `Colour: ${c.colorName()}`);
         this._write('kaLight', `Light ID ${c.id} ${c.colorName()} (5 s)`);
+        this._write('kaTurn', c.turnText());
+        this._setEnabled('kaTurn', c.connected());
         const which = c.id === 0 ? 'ID 0 (all)' : `ID ${c.id}`;
         this._write('kaAll', c.id === 0 ? 'ID 0 (all) chosen' : 'Choose ID 0 (all at once)');
         this._write('kaColours', `Colour change test on ${which} (every 1 s)`);

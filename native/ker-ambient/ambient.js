@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.7 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
-// G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
+// ker-ambient 0.2.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+//   Turn signal: the front door top line of that side (ID 3 right, 14 left; both for the hazard lights) blinks amber with
+//   the car's own rhythm (640 ms, 320 on / 320 off), started and re-synced by de.bmw.body.Light Indicators.
+//   Tests from the centre screen app "Ambient test" (light map, speed, palette) stay in.
+// Car facts (docs/LIGHT-MAP.md): IDs 1-18, ~200 ms a command, a new colour is not taken while a light is on (off first),
+// green above 128 is lost on most modules.
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
 //   [ID 0..31] [on 1 / off 0] [brightness 0..100] [red] [green] [blue] [seconds 0..254]
@@ -12,13 +16,14 @@
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON), used by the centre screen app "Ambient test":
 //   app -> service {"cmd":"status"} | {"cmd":"light", id, color, sec, alone (turn the last stepped one off)} | {"cmd":"sweep", from, to, sec, color}
 //                  | {"cmd":"speed", id, n} | {"cmd":"fast", id, n} (no waiting for answers) | {"cmd":"stop"}
-//   service -> app {"ev":"status", version, link, session, did, task, now, lines: [last results], answered: [ids]}
+//                  | {"cmd":"turn", on: true|false} (turn signal light on/off, kept in /var/opt/ker-ambient/turn)
+//   service -> app {"ev":"status", version, link, session, did, task, now, lines: [last results], answered: [ids], turn: {enabled, dir}}
 // Log: /var/opt/ker-ambient/log/ambient.log; results of the tests: /var/opt/ker-ambient/results.txt
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.7';
+const VERSION = '0.2.0';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -107,7 +112,7 @@ async function req(sid, data, ms) {
     r.ok = !!u && u[0] === sid + 0x40;
     r.nrc = u && u[0] === 0x7F ? u[2] : null;
     r.text = r.ok ? 'OK' : r.nrc != null ? 'refused ' + hex(r.nrc) + ' (' + (NRC[r.nrc] || '?') + ')' : u ? 'odd reply ' + hexs(u) : 'no reply (' + r.verdict + ')';
-    log(hex(sid) + ' ' + hexs(data) + ' -> ' + (u ? hexs(u) : '-') + ' ' + r.ms + ' ms ' + r.verdict);
+    if (task || !r.ok) log(hex(sid) + ' ' + hexs(data) + ' -> ' + (u ? hexs(u) : '-') + ' ' + r.ms + ' ms ' + r.verdict);   // the turn signal stays quiet
     return r;
 }
 
@@ -260,11 +265,68 @@ async function probe() {
     result('BDC ambient status: ' + a.text + (a.ok ? ' (' + hexs(a.uds.slice(3)) + ')' : ''));
 }
 
+
+/* ------------------------------------------------------------------ turn signal */
+const TURN_IDS = { right: [3], left: [14], both: [3, 14] };
+const AMBER = [255, 90, 0];
+const PERIOD = 640, ON_MS = 320;
+const LEAD_MS = +process.env.KER_AMBIENT_LEAD || 100;   // a command takes ~200 ms; send this much before the edge
+const TURN_FILE = path.join(STATE, 'turn');
+let turnEnabled = true;
+try { turnEnabled = fs.readFileSync(TURN_FILE, 'utf8').trim() !== '0'; } catch (e) {}
+let turnDir = null, turnAnchor = 0, turnGen = 0, turnLit = [];
+function setTurnEnabled(on) {
+    turnEnabled = !!on;
+    try { fs.writeFileSync(TURN_FILE, turnEnabled ? '1\n' : '0\n'); } catch (e) {}
+    log('turn signal light ' + (turnEnabled ? 'on' : 'off'));
+    if (!turnEnabled) turnStop();
+    push();
+}
+function onIndicators(v) {
+    if (!v || typeof v !== 'object') return;
+    const d = String(v.statusIndicateDirection || ''), st = String(v.statusIndicateDirectionStop || '');
+    const dir = /RECHTS_EIN/.test(d) ? 'right' : /LINKS_EIN/.test(d) ? 'left' : /BEIDE_BLINKER_EIN/.test(d) ? 'both' : null;
+    if (!dir) { if (turnDir) log('turn signal off'); turnStop(); return; }
+    if (!turnEnabled || !tasu) return;
+    if (dir !== turnDir || /NEUEN_BLINKTAKT/.test(st)) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
+    else if (/SYNCHRONISATION/.test(st)) turnAnchor = Date.now();   // the car's cycle starts again here
+}
+function turnStart(dir) {
+    const gen = ++turnGen;
+    const old = turnLit.filter((id) => TURN_IDS[dir].indexOf(id) < 0);
+    turnDir = dir; turnAnchor = Date.now(); push();
+    (async () => {
+        for (const id of old) await set(id, AMBER, 0, false).catch(() => {});
+        let shown = null;
+        while (gen === turnGen) {
+            const ph = (((Date.now() + LEAD_MS - turnAnchor) % PERIOD) + PERIOD) % PERIOD;
+            const want = ph < ON_MS;
+            if (want !== shown) {
+                shown = want;
+                for (const id of TURN_IDS[dir]) {
+                    if (gen !== turnGen) break;
+                    const r = await set(id, AMBER, want ? 1 : 0, want).catch((e) => ({ ok: false, text: String(e.message || e) }));
+                    if (want && r.ok && turnLit.indexOf(id) < 0) turnLit.push(id);
+                    if (!r.ok) log('turn ' + id + ' ' + (want ? 'on' : 'off') + ': ' + r.text);
+                }
+            } else {
+                const toEdge = (want ? ON_MS : PERIOD) - ph;
+                await sleep(Math.max(5, Math.min(toEdge, 100)));
+            }
+        }
+    })().catch((e) => log('turn: ' + (e && e.message || e)));
+}
+function turnStop() {
+    turnGen++;
+    const lit = turnLit; turnLit = []; turnDir = null; push();
+    lit.forEach((id) => set(id, AMBER, 0, false).catch(() => {}));
+}
+
 /* ------------------------------------------------------------------ control socket */
 const clients = new Set();
 function status() {
     return { ev: 'status', version: VERSION, link: linkState, session: session, did: hexs(did), task: task, now: now,
-        lines: lines, answered: Array.from(answered).sort((a, b) => a - b) };
+        lines: lines, answered: Array.from(answered).sort((a, b) => a - b), turn: { enabled: turnEnabled, dir: turnDir } };
 }
 function push() { const s = JSON.stringify(status()) + '\n'; clients.forEach((c) => { try { c.write(s); } catch (e) {} }); }
 function command(m) {
@@ -276,6 +338,8 @@ function command(m) {
     else if (m.cmd === 'blink') run('blink', () => blink(id, Math.max(2, Math.min(30, m.n || 10))));
     else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);
+    else if (m.cmd === 'turn') setTurnEnabled(m.on);
+    else if (m.cmd === 'fakeIndicators' && process.env.KER_AMBIENT_FAKE) onIndicators(m.v);
     else if (m.cmd === 'stop') {
         stopFlag = true;
         const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
@@ -315,5 +379,7 @@ function command(m) {
 connect().then(() => {
     if (link) { tasu = new Tasu(link, log); run('probe', probe); }
     push();
+    // turn signal: listen only (de.bmw.body.Light, field Indicators: start / sync / off of the car's blink cycle)
+    if (!process.env.KER_AMBIENT_FAKE) require('./signals').start([{ id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } }], log);
 });
 process.on('SIGTERM', () => { stopFlag = true; log('stopping'); allOff().catch(() => {}).then(() => process.exit(0)); setTimeout(() => process.exit(0), 3000); });

@@ -190,6 +190,15 @@ class AmbientControl extends EventEmitter {
     /* choose ID 0 (all at once) for the colour and blink tests */
     pickAll() { this.id = 0; this.emit('change'); }
 
+    /* turn signal light (front door top line blinks with the turn signal) on / off; the service keeps it */
+    turnToggle() { if (this.connected()) this.ctl.send({ cmd: 'turn', on: !(this.status.turn && this.status.turn.enabled) }); }
+
+    turnText() {
+        const t = this.connected() && this.status.turn;
+        if (!t) return 'Turn signal light: …';
+        return t.enabled ? `Turn signal light: ON${t.dir ? ` (blinking ${t.dir})` : ''} · press to turn off` : 'Turn signal light: OFF · press to turn on';
+    }
+
     fast() { this.ctl.send({ cmd: 'fast', id: Math.max(1, this.id), n: 20 }); }
 
     /* ID 0: does the BDC take it as every light at once? */

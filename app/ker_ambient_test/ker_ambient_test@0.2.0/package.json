@@ -1,7 +1,7 @@
 {
   "name": "ker_ambient_test",
-  "version": "0.1.3",
-  "description": "Tests the ambient light colour control (ker-ambient) from the centre screen",
+  "version": "0.2.0",
+  "description": "Turn signal light on/off and ambient light tests (ker-ambient) from the centre screen",
   "private": false,
   "main": "javascript/runner.js",
   "oapAppSettings": {
