@@ -2,7 +2,7 @@
 // Based on ker_cluster_toggle/src/app.js (ker7123; from carplay_map_toggle, Copyright (C) 2026 Isaak)
 /**
  * ker_ambient_test - "Ambient test": one iDrive 7 (ID7) page to try the ambient light colour
- * control of ker-ambient: pick a light ID and a colour, light it for 5 s, sweep IDs 1-31 to see
+ * control of ker-ambient: step through the light IDs one at a time (each lit alone for 30 s), pick a colour, light it for 5 s, sweep IDs 1-31 to see
  * which light is where, and measure how fast colour changes go through. Stop puts every light
  * back to normal.
  *
@@ -267,12 +267,14 @@ class KerAmbientTestApp extends OnlineApp {
         const c = this._control;
         const texts = c.lines();
         LINES.forEach((name, i) => this._write(name, texts[i]));
+        this._write('kaIdDown', `◀ Previous ID (lights ID ${c.id <= 1 ? 31 : c.id - 1})`);
+        this._write('kaIdUp', `▶ Next ID (lights ID ${c.id >= 31 ? 1 : c.id + 1})`);
         this._write('kaColor', `Colour: ${c.colorName()}`);
         this._write('kaLight', `Light ID ${c.id} ${c.colorName()} (5 s)`);
         this._write('kaSpeed', `Speed test on ID ${c.id} (20 changes)`);
         /* Never hide a button (ID7 caveat); disable the tests while one runs or the service is not there. */
         const free = c.connected() && !c.busy();
-        ['kaLight', 'kaSweep', 'kaSpeed'].forEach((name) => this._setEnabled(name, free));
+        ['kaIdDown', 'kaIdUp', 'kaLight', 'kaSweep', 'kaSpeed'].forEach((name) => this._setEnabled(name, free));
         this._setEnabled('kaStop', c.connected());
     }
 

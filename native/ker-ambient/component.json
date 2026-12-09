@@ -1,9 +1,9 @@
 {
   "id": "ker-ambient",
   "kind": "tool",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "title": "Ambient light (ker7123)",
-  "description": "Test build. Background service from boot. Tries the ambient light colour control of ker7123's G02 X4: the body controller (BDC) job LAYERING_LIN_EIN (UDS 2E DA 5E, 2E E3 D1 as fallback) over the head unit's own diagnostic link. Each colour is shown for a few seconds, then the light goes back to normal by itself; Stop puts every light back at once. Use it parked. Controlled from the centre screen app \"Ambient test\". Nothing else on the car is written (only those two light jobs, the extended session and reads). Log: /var/opt/ker-ambient/log/ambient.log, results: /var/opt/ker-ambient/results.txt. 0.1.1: waits for the head unit's diagnostic service after boot (0.1.0 asked too early: \"Service unavailable\").",
+  "description": "Test build. Background service from boot. Tries the ambient light colour control of ker7123's G02 X4: the body controller (BDC) job LAYERING_LIN_EIN (UDS 2E DA 5E, 2E E3 D1 as fallback) over the head unit's own diagnostic link. Each colour is shown for a few seconds, then the light goes back to normal by itself; Stop puts every light back at once. Use it parked. Controlled from the centre screen app \"Ambient test\". Nothing else on the car is written (only those two light jobs, the extended session and reads). Log: /var/opt/ker-ambient/log/ambient.log, results: /var/opt/ker-ambient/results.txt. 0.1.1: waits for the head unit's diagnostic service after boot (0.1.0 asked too early: \"Service unavailable\"). 0.1.2: light command with \"alone\" (turns the last stepped light off), for stepping through the IDs one at a time.",
   "mguHmi": [
     "ID7"
   ],

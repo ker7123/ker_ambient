@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.1 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.2 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -10,7 +10,7 @@
 // ALLOWED below can leave this service.
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON), used by the centre screen app "Ambient test":
-//   app -> service {"cmd":"status"} | {"cmd":"light", id, color, sec} | {"cmd":"sweep", from, to, sec, color}
+//   app -> service {"cmd":"status"} | {"cmd":"light", id, color, sec, alone (turn the last stepped one off)} | {"cmd":"sweep", from, to, sec, color}
 //                  | {"cmd":"speed", id, n} | {"cmd":"stop"}
 //   service -> app {"ev":"status", version, link, session, did, task, now, lines: [last results], answered: [ids]}
 // Log: /var/opt/ker-ambient/log/ambient.log; results of the tests: /var/opt/ker-ambient/results.txt
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -140,8 +140,11 @@ async function set(id, rgb, sec, on) {
 let task = null, now = '', stopFlag = false;
 const answered = new Set();
 
-async function light(id, color, sec) {
+let lit = null;   // the ID a step left on
+async function light(id, color, sec, alone) {
     const rgb = COLORS[color] || COLORS.red;
+    if (alone && lit !== null && lit !== id) await set(lit, rgb, 0, false);   // one light at a time while stepping
+    lit = alone ? id : null;
     now = 'ID ' + id + ' ' + color; push();
     const r = await set(id, rgb, sec || 5);
     if (r.ok) answered.add(id);
@@ -178,6 +181,7 @@ async function speed(id, n) {
 }
 
 async function allOff() {
+    lit = null;
     for (const id of Array.from(answered)) await set(id, COLORS.red, 0, false).catch(() => {});
 }
 
@@ -204,7 +208,7 @@ function status() {
 function push() { const s = JSON.stringify(status()) + '\n'; clients.forEach((c) => { try { c.write(s); } catch (e) {} }); }
 function command(m) {
     const id = Math.max(0, Math.min(31, m.id | 0));
-    if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec));
+    if (m.cmd === 'light') run('light', () => light(id, m.color, m.sec, !!m.alone));
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
     else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);

@@ -1,6 +1,6 @@
 {
   "name": "ker_ambient_test",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Tests the ambient light colour control (ker-ambient) from the centre screen",
   "private": false,
   "main": "javascript/runner.js",

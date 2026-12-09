@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "id": "ker_ambient_test",
-  "version": "0.1.0",
-  "tree": "ker_ambient_test@0.1.0",
+  "version": "0.1.1",
+  "tree": "ker_ambient_test@0.1.1",
   "modules": [
     "src/app.js",
     "src/control.js"

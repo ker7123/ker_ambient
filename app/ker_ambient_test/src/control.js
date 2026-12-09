@@ -144,7 +144,7 @@ class AmbientControl extends EventEmitter {
         const o = options || {};
         this._log = o.log || { info() {}, warn() {} };
         this.status = null;
-        this.id = 1;
+        this.id = 0;   /* the first "Next ID" lights ID 1 */
         this.color = 0;
         this.ctl = new LineSocket({
             path: o.ctlPath || CTL_PATH,
@@ -166,9 +166,12 @@ class AmbientControl extends EventEmitter {
 
     colorName() { return COLORS[this.color]; }
 
-    idDown() { this.id = this.id <= 0 ? 31 : this.id - 1; this.emit('change'); }
+    /* step to the previous / next ID and light it alone for 30 s, to see which light it is */
+    idDown() { this.id = this.id <= 1 ? 31 : this.id - 1; this._step(); }
 
-    idUp() { this.id = this.id >= 31 ? 0 : this.id + 1; this.emit('change'); }
+    idUp() { this.id = this.id >= 31 ? 1 : this.id + 1; this._step(); }
+
+    _step() { this.emit('change'); this.ctl.send({ cmd: 'light', id: this.id, color: this.colorName(), sec: 30, alone: true }); }
 
     nextColor() { this.color = (this.color + 1) % COLORS.length; this.emit('change'); }
 
