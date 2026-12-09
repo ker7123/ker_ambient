@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.1.6 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
+// ker-ambient 0.1.7 (test build): finds out whether the head unit can set the ambient light colours on ker7123's
 // G02 X4, which LIN light ID sits where, and how fast a colour change is. Background service from boot (Node 8, root).
 //
 // How: the body controller (BDC, diagnostic address 0x40) job "LAYERING_LIN_EIN", UDS 2E DA 5E
@@ -18,7 +18,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 
-const VERSION = '0.1.6';
+const VERSION = '0.1.7';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -150,6 +150,7 @@ async function light(id, color, sec, alone) {
     if (alone && lit !== null && lit !== id) await set(lit, rgb, 0, false);   // one light at a time while stepping
     lit = alone ? id : null;
     now = 'ID ' + id + ' ' + color; push();
+    await set(id, rgb, 0, false);   // a new colour is not taken while the light is still on (from a step or an earlier test)
     const r = await set(id, rgb, sec || 5);
     if (r.ok) answered.add(id);
     result('ID ' + id + ' ' + color + ' ' + (sec || 5) + ' s: ' + r.text + ' (' + r.ms + ' ms)');

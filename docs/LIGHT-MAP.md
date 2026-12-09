@@ -39,3 +39,4 @@ Groups for the app:
 - 0.1.5: colour change = off, then on with the new colour: works on a single ID. On ID 0 some lights missed a change (green did not come on in a few), so ID 0 is not reliable for colour changes (repeat it, or address the IDs one by one).
 - 0.1.5: pure green [0,255,0] shows nothing on quite a lot of the lights (also when sent to one ID).
 - Pure green shows on: the door tops (3, 6, 14, 17) and the rear footwells (7, 18). Not on the others (door bottom/middle 1 2 4 5 12 13 15 16, front footwells 8 11, centre 9 10): likely a different LED module with fewer colours. Palette test (0.1.6) to find what they show.
+- 0.1.6 palette test on a lower light: green does show. So the missing green earlier was most likely a light still on (step: 30 s) taking no new colour, not the module. Rule for the app: always off before a new colour.

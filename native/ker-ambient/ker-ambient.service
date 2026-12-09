@@ -1,5 +1,5 @@
 [Unit]
-Description=ker-ambient 0.1.6: ambient light colour test for ker7123's G02 (BDC layering job over the head unit's diagnostic link)
+Description=ker-ambient 0.1.7: ambient light colour test for ker7123's G02 (BDC layering job over the head unit's diagnostic link)
 RequiresMountsFor=/var/opt
 After=vsomeipd.service local-fs.target
 
