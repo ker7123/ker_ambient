@@ -1,0 +1,53 @@
+﻿{
+  "schemaVersion": "1.3.0",
+  "application": {
+    "uuid": "b5a76f23-3805-456c-b5ff-7c00c2f714d2",
+    "type": "OnlineApp",
+    "name": "ker_ambient_test",
+    "vendor": "ker7123",
+    "version": "0.3.0",
+    "defaultLanguage": "en_GB",
+    "uiDescriptions": [
+      {
+        "applicationFilePath": "./uiDescriptions/ID7/application.xml",
+        "uiDescriptionFilePath": "./uiDescriptions/ID7/uiDescription.json",
+        "hmi": [
+          "ID7"
+        ]
+      }
+    ],
+    "stringBundleUuid": "a43796a4-9101-4954-9704-c477dae6c86f",
+    "resourceBundleUuid": "4a2c5c5a-b96a-4a65-a097-5c522564ae18",
+    "variantGroups": [
+      {
+        "stringsPath": "./variantGroups/Common/texts",
+        "resourcesPath": "./variantGroups/Common/images",
+        "hmi": [
+          "ID7"
+        ],
+        "brands": [
+          "BMW"
+        ]
+      }
+    ],
+    "entryPoints": [
+      {
+        "name": "ker_ambient_test",
+        "uuid": "77f611fd-ee43-414f-b207-9ea3ad7da1d3",
+        "textId": "SID_KAMT_TITLE",
+        "icon": "ker_ambient_test_icon.png",
+        "insertionStateId": 20974,
+        "insertionFocusId": 2,
+        "insertionMode": "INSERT_BELOW",
+        "insertionOrder": 0,
+        "insertionPriority": 0,
+        "previewType": "NONE",
+        "bookmarkable": true,
+        "private": null,
+        "appearance": "DEFAULT",
+        "isGroupHeader": false,
+        "insertionGroup": 0
+      }
+    ]
+  }
+}

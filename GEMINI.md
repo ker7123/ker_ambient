@@ -1,4 +1,4 @@
-# Gemini 인수인계 (ker_ambient) — 2026-12-10 기준
+﻿# Gemini 인수인계 (ker_ambient) — 2026-12-10 기준
 
 이 파일은 Claude에서 작업하던 내용을 Gemini가 이어받기 위한 문서입니다. Gemini CLI는 저장소 최상위의 `GEMINI.md`를 자동으로 읽습니다. 웹 Gemini라면 이 파일과 아래 문서들을 먼저 읽어 주세요.
 
@@ -21,8 +21,8 @@
 
 | 구성 | 경로 | 내용 |
 |---|---|---|
-| `ker-ambient` 0.2.0 (Store 이름 "Ambient light (ker7123)") | `native/ker-ambient/` | 부팅 시 시작하는 백그라운드 서비스 (Node 8, root, systemd `ker-ambient.service`) |
-| `ker_ambient_test` 0.2.0 (Store 이름 "Ambient test") | `app/ker_ambient_test/` | 센터 화면 앱: 깜빡이 조명 on/off, ID 하나씩 켜기, 색, 스윕, 속도·팔레트 시험, 정지 |
+| `ker-ambient` 0.3.0 (Store 이름 "Ambient light (ker7123)") | `native/ker-ambient/` | 부팅 시 시작하는 백그라운드 서비스 (Node 8, root, systemd `ker-ambient.service`) |
+| `ker_ambient_test` 0.3.0 (Store 이름 "Ambient test") | `app/ker_ambient_test/` | 센터 화면 앱: 깜빡이 조명 on/off, ID 하나씩 켜기, 색, 스윕, 속도·팔레트 시험, 정지 |
 
 ### 색 제어 방법 (차에서 확인됨)
 - BDC(진단 주소 0x40) 작업 LAYERING_LIN_EIN: UDS `2E DA 5E [ID 0-31] [1 켜기/0 끄기] [밝기 0-100] [R] [G] [B] [초 0-254]`. 예비로 `2E E3 D1`(같은 바이트).
@@ -38,7 +38,7 @@
 - **G 값 255는 대부분 모듈에서 0처럼 사라짐 → G는 128 이하로.** (예: 노랑 255,255,0 → 빨강으로 보임). R·B는 255 가능.
 - 주황(깜빡이용) = `[255, 90, 0]`.
 
-### 0.2.0 깜빡이 조명 (코드는 push됨, 차 시험 전)
+### 0.3.0 깜빡이 조명 (코드는 push됨, 차 시험 전)
 - 신호: SOME/IP `de.bmw.body.Light`의 필드 `Indicators`를 듣기만 함 (`signals.js`). `statusIndicateDirection`에 RECHTS_EIN/LINKS_EIN/BEIDE_BLINKER_EIN, `statusIndicateDirectionStop`에 NEUEN_BLINKTAKT(새 주기)·SYNCHRONISATION(재동기). 켜고 끌 때만 오고 박자는 오지 않음 → 앱이 640 ms 주기(320 켜짐/320 꺼짐)로 직접 깜빡임, 명령 지연 때문에 `LEAD_MS`(기본 100 ms) 먼저 보냄.
 - 오른쪽 → ID 3, 왼쪽 → ID 14, 비상등 → 둘 다. on/off는 `/var/opt/ker-ambient/turn`에 저장.
 - 센터 앱 ↔ 서비스: 유닉스 소켓 `/dev/shm/ker-ambient/ctl.sock`, 줄 단위 JSON (명령 목록은 `ambient.js` 맨 위 주석).
@@ -46,7 +46,7 @@
 - PC에서 차 없이 돌려 보기: `KER_AMBIENT_FAKE=1`(가짜 BDC `fake_bdc.js`), 상태 폴더는 `KER_AMBIENT_STATE`, 소켓은 `KER_AMBIENT_CTL`로 바꿀 수 있음.
 
 ## 다음에 할 일
-1. **차 시험 (0.2.0)**: 계기판 깜빡이 화살표와 박자가 맞는지, 3번 깜빡임(차선변경 원터치), 비상등. 어긋나면 `KER_AMBIENT_LEAD`/`PERIOD` 조정. 결과는 사용자가 영상·사진과 `ambient.log`로 줄 것.
+1. **차 시험 (0.3.0)**: 계기판 깜빡이 화살표와 박자가 맞는지, 3번 깜빡임(차선변경 원터치), 비상등. 어긋나면 `KER_AMBIENT_LEAD`/`PERIOD` 조정. 결과는 사용자가 영상·사진과 `ambient.log`로 줄 것.
 2. **측후방(사각지대) 경고**: 신호 후보 `LateralCollisionAvoidance`(0xd005) 이벤트 `requestWarningSteeringWheelExteriorMirror`, 필드 `lateralCollisionAvoidanceQualifiers`. 아직 주행 로거로 수신 확인 못 함(주차 중엔 서비스가 안 열리는 듯). 계획: 사각지대 차량 = 그쪽 주황 고정, + 그쪽 깜빡이 = 빨강 빠른 깜빡임, 해제 = 원래 색.
 3. **PDC(주차 센서)**: 장애물에 가장 가까운 구역 색을 거리별로 변경 (PDC 앞/뒤 4+4 구역, 측면 보호 6+6).
 4. 사용자 희망(나중에): 신형 BMW 방향지시등 같은 연출 — 서서히 밝아지다 잠깐 100% 후 탁 꺼짐, 간격 설정 가능. 단, 명령 1개 ~200 ms라 부드러운 디밍은 어려울 수 있음 → 먼저 가능 범위 설명.

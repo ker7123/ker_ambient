@@ -1,11 +1,11 @@
-{
+﻿{
   "schema": 1,
   "components": [
     {
       "id": "ker-ambient",
       "kind": "tool",
       "title": "Ambient light (ker7123)",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "path": "native/ker-ambient",
       "mguHmi": [
         "ID7"
@@ -19,7 +19,7 @@
       "id": "ker_ambient_test",
       "kind": "app",
       "title": "Ambient test",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "path": "app/ker_ambient_test",
       "build": "unit",
       "mguHmi": [
@@ -27,7 +27,7 @@
       ],
       "uninstallable": true,
       "requires": {
-        "ker-ambient": "0.2.0",
+        "ker-ambient": "0.3.0",
         "app-privacy": "1.0.0"
       }
     }
