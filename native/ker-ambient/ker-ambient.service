@@ -1,4 +1,4 @@
-﻿[Unit]
+[Unit]
 Description=ker-ambient 0.3.0: ambient light (turn signal light, tests) for ker7123's G02 (BDC layering job over the head unit's diagnostic link)
 RequiresMountsFor=/var/opt
 After=vsomeipd.service local-fs.target
