@@ -36,7 +36,7 @@ const center = (cv, s, x, y, size, color) => label(cv, s, x, y, size, color, 'ce
 mgu.run({
     start(ctx) {
         let socket = null, status = null, flight = null, pending = {};
-        let flightSentAt = 0;
+        let flightSentAt = 0, flightId = null, seq = 0, deleteArm = null;
         let tab = 0, effect = 0, slot = 0, drag = null, digits = null;
         let selected = ['dash'];
         const effectKeys = ['solid', 'fade', 'rainbow'];
@@ -55,7 +55,8 @@ mgu.run({
             flight = pending;
             flightSentAt = Date.now();
             pending = {};
-            command({ cmd: 'scene', colors: flight });
+            flightId = String(Date.now()) + '-' + (++seq);
+            command({ cmd: 'scene', id: flightId, colors: flight });
         }
         function connect() {
             const client = net.createConnection(SOCKET);
@@ -72,12 +73,11 @@ mgu.run({
                     try { message = JSON.parse(line); } catch (e) { continue; }
                     if (message.ev !== 'status') continue;
                     status = message;
-                    const cabin = message.config && message.config.cabin;
-                    if (flight && cabin && Object.keys(flight).every(key =>
-                        cabin[key] && hex(cabin[key]) === hex(flight[key]))) flight = null;
-                    if (flight && !message.task && Date.now() - flightSentAt > 2500) {
-                        pending = Object.assign({}, flight, pending);
-                        flight = null;
+                    if (flight && message.sceneResult && message.sceneResult.id === flightId && !message.task) {
+                        lastMessage = message.sceneResult.ok ? '조명 적용 완료' : '조명 일부 또는 전체 적용 실패';
+                        flight = null; flightId = null;
+                    } else if (flight && !message.task && Date.now() - flightSentAt > 15000) {
+                        flight = null; flightId = null; lastMessage = '적용 응답 없음 · 다시 선택';
                     }
                     flush();
                 }
@@ -85,8 +85,8 @@ mgu.run({
             client.on('error', () => {});
             client.on('close', () => {
                 socket = status = null;
-                pending = Object.assign({}, flight, pending);
-                flight = null;
+                flight = null; flightId = null;
+                lastMessage = '서비스 재연결 · 적용 상태 확인';
                 setTimeout(connect, 1000);
             });
         }
@@ -246,13 +246,12 @@ mgu.run({
             toggle(cv, 'turn', 116, enabled, ready() ? () => command({ cmd: 'turn', on: !enabled }) : null);
             label(cv, 'PDC 연동', 572, 214, 25);
             const parking = ready() && status.pdc;
-            label(cv, parking ? '실차 시험용' : '서비스 연결 대기', 1018, 213, 20, UI.dim, 'right');
+            label(cv, parking ? '설정 유지' : '서비스 연결 대기', 1018, 213, 20, UI.dim, 'right');
             toggle(cv, 'pdc', 205, !!(parking && parking.enabled),
                 parking ? () => command({ cmd: 'pdc', on: !status.pdc.enabled }) : null);
             label(cv, '측후방 경고 연동', 572, 303, 25);
             const lane = ready() && status.lca;
-            const laneText = !lane ? '서비스 연결 대기' : lane.available === false ? '차량 신호 사용 불가' :
-                !lane.seen ? '경고 신호 대기' : '좌 ' + lane.sides.left + '  ·  우 ' + lane.sides.right;
+            const laneText = !lane ? '서비스 연결 대기' : !lane.enabled ? '꺼짐' : lane.diagnostic && lane.diagnostic.error ? 'BDC 응답 확인 필요' : lane.diagnostic && !lane.engineRunning ? '시동 신호 대기' : !lane.seen || lane.available === false ? 'BDC 신호 대기' : '좌 ' + lane.sides.left + '  ·  우 ' + lane.sides.right;
             label(cv, laneText, 1018, 302, 20, UI.dim, 'right');
             toggle(cv, 'lca', 294, !!(lane && lane.enabled),
                 lane ? () => command({ cmd: 'lca', on: !status.lca.enabled }) : null);
@@ -277,7 +276,7 @@ mgu.run({
             button(cv, 'probe', 550, 77, 298, 60, '연결 확인',
                 ready() && !status.task ? () => command({ cmd: 'probe' }) : null);
             button(cv, 'stop', 870, 77, 300, 60, '조명 원복',
-                ready() ? () => { pending = {}; command({ cmd: 'stop' }); } : null);
+                ready() ? () => { pending = {}; flight = null; flightId = null; drag = null; command({ cmd: 'stop' }); } : null);
             button(cv, 'zone-test', 550, 151, 620, 60, zone ? zoneLabel[zone] + ' 점등 · 시간 측정' : '조명 영역 선택',
                 ready() && parking && !status.task && zone ? () => command({ cmd: 'zoneTest', zone: zone }) : null);
             if (test) label(cv, 'BDC 응답  ' + zoneLabel[test.zone] + '   ' + test.ok + '/' + test.total +
@@ -320,24 +319,34 @@ mgu.run({
                 button(cv, 'slot-' + i, 1241, 75 + i * 84, 326, 65,
                     '프리셋 ' + (i + 1) + (scenes[i] ? '   ·   저장됨' : '   ·   비어 있음'), () => {
                         slot = i;
+                        deleteArm = null;
                         lastMessage = '';
-                        if (idle && scenes[i]) command({ cmd: 'sceneLoad', idx: i });
                     }, slot === i);
             }
-            button(cv, 'save', 1241, height - 118, 326, 61, '프리셋 저장', idle ? () => {
-                command({ cmd: 'sceneSave', idx: slot });
-                lastMessage = '프리셋 ' + (slot + 1) + ' 저장';
+            button(cv, 'load', 1241, height - 190, 326, 61, '선택 프리셋 적용', idle && scenes[slot] ? () => {
+                deleteArm = null; command({ cmd: 'sceneLoad', idx: slot });
+            } : null);
+            button(cv, 'save', 1241, height - 118, 157, 61, '저장', idle ? () => {
+                deleteArm = null; command({ cmd: 'sceneSave', idx: slot });
+                lastMessage = '프리셋 저장 요청';
             } : null, idle);
+            const armed = deleteArm && deleteArm.slot === slot && Date.now() - deleteArm.at < 3000;
+            button(cv, 'delete', 1410, height - 118, 157, 61, armed ? '삭제 확인' : '삭제', idle && scenes[slot] ? () => {
+                if (armed) { command({ cmd: 'sceneDelete', idx: slot }); deleteArm = null; }
+                else deleteArm = { slot: slot, at: Date.now() };
+            } : null, !!armed);
             const result = status && status.lines && status.lines[0];
-            const failedPreset = result && /^Scene \d save failed$/.test(result);
+            const failedPreset = result && /^Scene \d (save|delete) failed$/.test(result);
+            const savedPreset = result && /^Scene (\d) (saved|deleted)$/.exec(result);
             const applied = result && /^Cabin: (\d+)\/(\d+) OK$/.exec(result);
             const partial = applied && applied[1] !== applied[2];
-            const notice = failedPreset ? '프리셋 저장 실패' : partial ?
+            const notice = failedPreset ? '프리셋 처리 실패' : savedPreset ? '프리셋 ' + savedPreset[1] + (savedPreset[2] === 'saved' ? ' 저장 완료' : ' 삭제 완료') : partial ?
                 '조명 ' + applied[1] + ' / ' + applied[2] + ' 적용' : lastMessage;
             const line = !ready() ? '조명 서비스 연결 대기' : status.task || flight ? '차량에 적용 중' : notice;
             if (line) label(cv, line, 1241, height - 25, 17, UI.dim);
         }
         ctx.loop('MAIN', 4, () => {
+            flush();
             const cv = ctx.canvas(WIDTH, HEIGHT).clear(UI.bg);
             if (!cv.own) {
                 center(cv, 'mgu-render 터치 모드가 필요합니다', WIDTH / 2, HEIGHT / 2, 34);

@@ -5,7 +5,7 @@
       "id": "ker-ambient",
       "kind": "tool",
       "title": "Ambient light (ker7123)",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "path": "native/ker-ambient",
       "mguHmi": [
         "ID7"
@@ -19,19 +19,29 @@
       "id": "ker_ambient_center",
       "kind": "app",
       "title": "ker_ambient",
-      "version": "0.3.3",
+      "version": "0.3.4",
       "path": "apps/ker_ambient_center",
       "build": {
         "python": "tools/build_center.py",
-        "args": ["{id}", "{version}", "{dir}"],
+        "args": [
+          "{id}",
+          "{version}",
+          "{dir}"
+        ],
         "sdk": "oap-sdk",
-        "shared": ["tools/mgu-center-kit.tar.gz"]
+        "shared": [
+          "tools/mgu-center-kit.tar.gz"
+        ]
       },
-      "mguHmi": ["ID7"],
-      "needs": ["renderer"],
+      "mguHmi": [
+        "ID7"
+      ],
+      "needs": [
+        "renderer"
+      ],
       "uninstallable": true,
       "requires": {
-        "ker-ambient": "0.6.3",
+        "ker-ambient": "0.6.4",
         "app-privacy": "1.0.0"
       }
     },

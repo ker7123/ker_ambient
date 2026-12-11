@@ -25,8 +25,9 @@ const { Tasu, hex, hexs } = require('./tasu');
 const { ParkingLights } = require('./pdc');
 const { LaneChangeLights, FRONT_UPPER } = require('./lca');
 const { BdcLcaReader } = require('./lca-bdc');
+const { turnLevel } = require('./turn-profile');
 
-const VERSION = '0.6.3';
+const VERSION = '0.6.4';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -230,6 +231,7 @@ async function set(id, rgb, sec, on) {
 
 /* ------------------------------------------------------------------ tests & zone control */
 let task = null, now = '', stopFlag = false;
+let sceneResult = null, cabinRefresh = false;
 const answered = new Set();
 
 let lit = null;
@@ -278,8 +280,9 @@ async function applyZone(zone, rawRgb, sec) {
 }
 
 async function applyCabin(colors) {
+    const before = Object.assign({}, config.cabin);
     Object.assign(config.cabin, colors);
-    saveConfig();
+    if (!saveConfig()) { config.cabin = before; result('Cabin: config save failed'); return false; }
     const groups = Object.keys(colors);
     let total = 0, ok = 0;
     for (const key of groups) {
@@ -287,25 +290,26 @@ async function applyCabin(colors) {
             if (stopFlag) break;
             total++;
             const rgb = colors[key];
-            cabinOverrides.set(id, { rgb: rgb, until: Date.now() + 254000 });
-            if (turnOwns(id)) { ok++; continue; }
-            await set(id, rgb, 0, false);
-            if (stopFlag) break;
+            const entry = { rgb: rgb, until: Date.now() + 254000, refreshAt: Date.now() + 180000 };
+            cabinOverrides.set(id, entry);
             if (turnOwns(id)) { ok++; continue; }
             const reply = await set(id, rgb, 254, true);
+            log('Cabin ID ' + id + ' RGB ' + hexs(rgb) + ' hold 254s: ' + reply.text + ' ' + reply.ms + ' ms');
             if (reply.ok) { ok++; answered.add(id); }
             else cabinOverrides.delete(id);
         }
     }
     result('Cabin: ' + ok + '/' + total + ' OK' + (stopFlag ? ' (stopped)' : ''));
+    return !stopFlag && ok === total;
 }
 
 async function restoreCabinLamp(id) {
     const prior = cabinOverrides.get(id);
-    await set(id, COLORS.red, 0, false);
-    if (stopFlag || turnOwns(id) || !prior || prior !== cabinOverrides.get(id)) return;
-    const seconds = Math.ceil((prior.until - Date.now()) / 1000);
-    if (seconds > 0) await set(id, prior.rgb, seconds, true);
+    if (!stopFlag && !turnOwns(id) && prior && prior === cabinOverrides.get(id)) {
+        const seconds = Math.ceil((prior.until - Date.now()) / 1000);
+        if (seconds > 0) { await set(id, prior.rgb, seconds, true); return; }
+    }
+    if (!turnOwns(id)) await set(id, COLORS.red, 0, false);
 }
 
 let lastZoneTest = null;
@@ -328,9 +332,6 @@ async function testCabinZone(zone, effect, color) {
                 if (stopFlag) break;
                 if (turnOwns(id)) continue;
                 changed.add(id);
-                await set(id, frame, 0, false);
-                if (stopFlag) break;
-                if (turnOwns(id)) continue;
                 const reply = await set(id, frame, 3, true);
                 if (reply.ok) ok++;
             }
@@ -460,8 +461,7 @@ async function probe() {
 /* ------------------------------------------------------------------ turn signal */
 const TURN_IDS = { right: [FRONT_UPPER.right], left: [FRONT_UPPER.left], both: [FRONT_UPPER.right, FRONT_UPPER.left] };
 const AMBER = [254, 90, 0];
-const PERIOD = 640, ON_MS = 320;
-const LEAD_MS = +process.env.KER_AMBIENT_LEAD || 100;
+const TURN_SAMPLE_MS = 160;
 const TURN_FILE = path.join(STATE, 'turn');
 let turnEnabled = true;
 try { turnEnabled = fs.readFileSync(TURN_FILE, 'utf8').trim() !== '0'; } catch (e) {}
@@ -497,8 +497,7 @@ function onIndicators(v) {
         return;
     }
     if (!turnEnabled || !tasu) return;
-    if (dir !== turnDir || /NEUEN_BLINKTAKT/.test(st)) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
-    else if (/SYNCHRONISATION/.test(st)) turnAnchor = Date.now();
+    if (dir !== turnDir) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
 }
 function turnStart(dir) {
     const gen = ++turnGen;
@@ -515,24 +514,23 @@ function turnStart(dir) {
             if (gen !== turnGen) return;
             if (cabinOverrides.has(id) && !laneOwns(id)) await set(id, AMBER, 0, false).catch(() => {});
         }
-        let shown = null;
-        while (gen === turnGen) {
-            const ph = (((Date.now() + LEAD_MS - turnAnchor) % PERIOD) + PERIOD) % PERIOD;
-            const want = ph < ON_MS;
-            if (want !== shown) {
-                shown = want;
-                for (let i = 0; i < TURN_IDS[dir].length; i++) {
-                    const id = TURN_IDS[dir][i];
-                    if (gen !== turnGen) break;
-                    if (laneOwns(id)) continue;
-                    const r = await set(id, AMBER, want ? 1 : 0, want).catch((e) => ({ ok: false, text: String(e.message || e) }));
-                    if (want && r.ok && turnLit.indexOf(id) < 0) turnLit.push(id);
-                    if (!r.ok) log('turn ' + id + ' ' + (want ? 'on' : 'off') + ': ' + r.text);
-                }
-            } else {
-                const toEdge = (want ? ON_MS : PERIOD) - ph;
-                await sleep(Math.max(5, Math.min(toEdge, 100)));
+        const shown = new Map();
+        while (gen === turnGen && !stopFlag) {
+            const level = turnLevel(Date.now() - turnAnchor);
+            for (const id of TURN_IDS[dir]) {
+                if (gen !== turnGen || stopFlag) break;
+                if (laneOwns(id)) { shown.delete(id); continue; }
+                if (shown.get(id) === level) continue;
+                // Never queue obsolete animation levels behind a slow reply.
+                if (turnLevel(Date.now() - turnAnchor) !== level) break;
+                const rgb = AMBER.map(v => Math.round(v * level / 100));
+                const r = await set(id, rgb, level ? 1 : 0, level > 0).catch(e => ({ ok: false, text: String(e.message || e) }));
+                shown.set(id, level);
+                if (level && r.ok && turnLit.indexOf(id) < 0) turnLit.push(id);
+                if (!r.ok) log('turn ' + id + ' ' + level + '%: ' + r.text);
             }
+            const elapsed = Math.max(0, Date.now() - turnAnchor);
+            await sleep(Math.max(10, TURN_SAMPLE_MS - elapsed % TURN_SAMPLE_MS));
         }
     })().catch((e) => log('turn: ' + (e && e.message || e)));
 }
@@ -548,8 +546,6 @@ const pdc = new ParkingLights({
     blocked: () => !tasu || !avail || !!task || !!turnDir || stopFlag || lca.busy(),
     write: async (id, rgb, seconds, stillWanted) => {
         if (!stillWanted()) return false;
-        await set(id, rgb, 0, false);
-        if (!stillWanted()) return false;
         const reply = await set(id, rgb, seconds, true);
         return reply.ok;
     },
@@ -560,10 +556,9 @@ const lca = new LaneChangeLights({
     blocked: () => !tasu || !avail || !!task || stopFlag || !!pdc.inFlight,
     write: async (id, rgb, seconds, stillWanted) => {
         if (!stillWanted()) return;
-        const off = await set(id, rgb, 0, false);
-        if (!seconds || !stillWanted()) return;
-        const on = await set(id, rgb, seconds, true);
-        if (off.ok && on.ok) log('LCA lamp ' + id + ' ' + hexs(rgb));
+        const reply = await set(id, rgb, seconds, seconds > 0);
+        if (reply.ok && seconds) log('LCA lamp ' + id + ' ' + hexs(rgb));
+        return reply.ok;
     },
     restore: restoreCabinLamp
 });
@@ -580,7 +575,7 @@ function engineRunning() {
 const lcaReader = new BdcLcaReader({
     now: Date.now,
     wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && engineRunning(),
-    canRead: () => !task && !pdc.inFlight && !lca.inFlight,
+    canRead: () => !task && !pdc.inFlight && !lca.inFlight && !cabinRefresh,
     read: guard => tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, guard),
     publish: sides => lca.receiveSides(sides, 'BDC D347'),
     clear: () => lca.availability(false),
@@ -604,6 +599,23 @@ function setFeature(name, on) {
 pdc.enable(config.features.pdc);
 lca.enable(config.features.lca);
 setInterval(() => { lcaReader.tick(); lca.tick(); pdc.tick(); }, 150);
+// Refresh only successful, explicitly applied session colors, well before the 254 s expiry.
+// No high-frequency retries: a refused refresh drops the override instead of flooding the BDC.
+setInterval(async () => {
+    if (!tasu || !avail || !engineRunning() || task || stopFlag || turnDir || pdc.inFlight || lca.inFlight || cabinRefresh || lcaReader.pending) return;
+    const item = Array.from(cabinOverrides.entries()).find(([id, v]) => !laneOwns(id) && !pdc.applied.has(id) && v.refreshAt <= Date.now());
+    if (!item) return;
+    const id = item[0], entry = item[1];
+    cabinRefresh = true;
+    try {
+        const reply = await set(id, entry.rgb, 254, true);
+        if (cabinOverrides.get(id) !== entry) return;
+        if (reply.ok) { entry.until = Date.now() + 254000; entry.refreshAt = Date.now() + 180000; }
+        else cabinOverrides.delete(id);
+        log('Cabin refresh ID ' + id + ': ' + reply.text + ' ' + reply.ms + ' ms');
+    } catch (e) { if (cabinOverrides.get(id) === entry) cabinOverrides.delete(id); log('Cabin refresh failed: ' + e.message); }
+    finally { cabinRefresh = false; }
+}, 2000);
 
 /* ------------------------------------------------------------------ control socket */
 const clients = new Set();
@@ -616,6 +628,7 @@ function status() {
         pdc: pdc.status(),
         lca: Object.assign({}, lca.status(), { diagnostic: lcaReader.status(), engineRunning: engineRunning() }),
         zoneTest: lastZoneTest,
+        sceneResult: sceneResult,
         config: {
             zones: { upper: config.zones.upper.slice(), lower: config.zones.lower.slice() },
             slots: config.slots.map((s) => s.slice()),
@@ -634,15 +647,24 @@ function command(m) {
     else if (m.cmd === 'slotSave') saveSlot(m.idx, m.rgb);
     else if (m.cmd === 'scene') {
         const colors = cabinColors(m.colors);
-        if (Object.keys(colors).length) run('cabin', () => applyCabin(colors));
-    } else if ((m.cmd === 'sceneSave' || m.cmd === 'sceneLoad') &&
+        if (Object.keys(colors).length) {
+            if (task) { sceneResult = { id: m.id || null, ok: false }; push(); }
+            else run('cabin', async () => {
+                let ok = false;
+                try { ok = await applyCabin(colors); }
+                finally { sceneResult = { id: m.id || null, ok: !!ok }; }
+            });
+        }
+    } else if ((m.cmd === 'sceneSave' || m.cmd === 'sceneLoad' || m.cmd === 'sceneDelete') &&
         Number.isInteger(m.idx) && m.idx >= 0 && m.idx < config.scenes.length) {
-        if (m.cmd === 'sceneSave') {
+        if (m.cmd === 'sceneSave' || m.cmd === 'sceneDelete') {
+            if (task) { result('Scene ' + (m.idx + 1) + ' busy'); return; }
             const previous = config.scenes[m.idx];
-            config.scenes[m.idx] = cabinColors(config.cabin);
+            const deleting = m.cmd === 'sceneDelete';
+            config.scenes[m.idx] = deleting ? null : cabinColors(config.cabin);
             const saved = saveConfig();
             if (!saved) config.scenes[m.idx] = previous;
-            result('Scene ' + (m.idx + 1) + (saved ? ' saved' : ' save failed'));
+            result('Scene ' + (m.idx + 1) + (deleting ? (saved ? ' deleted' : ' delete failed') : (saved ? ' saved' : ' save failed')));
         } else if (config.scenes[m.idx]) {
             run('cabin', () => applyCabin(config.scenes[m.idx]));
         }
@@ -666,6 +688,8 @@ function command(m) {
     else if (m.cmd === 'fakeIndicators' && process.env.KER_AMBIENT_FAKE) onIndicators(m.v);
     else if (m.cmd === 'stop') {
         stopFlag = true;
+        setTurnEnabled(false);
+        cabinOverrides.clear();
         setFeature('pdc', false);
         setFeature('lca', false);
         const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
@@ -709,6 +733,7 @@ connect().then(() => {
         { id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } },
         { id: 'de.bmw.infotainment.vehicle.CDS', tag: 'LCA engine', generateFirst: true,
             available: on => { if (!on) engineSample(null); },
+            pollMs: 1000, wanted: () => lca.enabled || cabinOverrides.size > 0,
             names: { statusEngineSpeed2: engineSample } },
         { id: 'de.bmw.dass.ParkDistanceInformation', tag: 'PDC', generateFirst: true, names: {
             FrontDistanceNotificationPDC2: v => pdc.receive('front', v),
@@ -730,6 +755,7 @@ process.on('SIGTERM', () => {
     pdc.enable(false);
     lca.enable(false);
     lcaReader.tick();
+    ++turnGen; turnDir = null;
     log('stopping');
     pdc.pause().then(() => lca.pause()).then(allOff).catch(() => {}).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);

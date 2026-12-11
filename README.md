@@ -52,3 +52,7 @@ See [docs/TEST-PLAN.md](docs/TEST-PLAN.md) for the car test.
 
 ## Car results
 - 2026-12-10, ker-ambient 0.1.0: `2E DA 5E` accepted by the BDC in the **default session** for IDs 1–31 (no extended session, no security access); lights around the cabin changed colour during the sweep.
+
+## 0.6.4 / Center 0.3.4 — vehicle test update
+
+Persistent PDC/LCA switches, read-only BDC D347 with engine-running gate, explicit preset select/apply/save/delete and completion acknowledgement. RGB changes avoid redundant OFF before ON, record individual BDC replies and refresh acknowledged session overrides after 180 s only when engine signal is fresh. This is not proof that the BDC physically retains the color. Turn fade is a conservative four-step 640 ms rise (160 ms spacing, 640 ms dark interval); no queued catch-up. Actual lamp timing, stock synchronization, PDC raw thresholds and G02 D347 support still require controlled validation. Factory warnings are not modified. All-off disables supplemental switches and clears custom overrides. Legacy Ambient test remains unchanged. Signal facts credited in docs/LCA-BDC-CANDIDATE.md.

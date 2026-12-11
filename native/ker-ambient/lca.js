@@ -95,7 +95,7 @@ class LaneChangeLights {
     }
 
     phase(sample, side, now) {
-        const blink = this.indicator === side;
+        const blink = sample.sides[side] === 2 || this.indicator === side;
         const anchor = blink ? Math.max(sample.anchor[side], this.indicatorAt) : sample.anchor[side];
         return { blink: blink, anchor: anchor,
             on: !blink || Math.floor((now - anchor) / FLASH_MS) % 2 === 0 };
@@ -149,12 +149,13 @@ class LaneChangeLights {
                 if (last && last.blink === phase.blink && last.on === phase.on &&
                     last.anchor === phase.anchor && (!phase.on || now - last.at < REFRESH_MS)) continue;
                 this.applied.set(id, { blink: phase.blink, on: phase.on, anchor: phase.anchor, at: now });
-                await this.io.write(id, phase.blink ? RED : AMBER, phase.on ? HOLD_SEC : 0, () => {
+                const written = await this.io.write(id, phase.blink ? RED : AMBER, phase.on ? HOLD_SEC : 0, () => {
                     const live = this.enabled && this.current();
                     if (this.io.blocked() || !live || !live.sides[name]) return false;
                     const wanted = this.phase(live, name, Date.now());
                     return wanted.blink === phase.blink && wanted.anchor === phase.anchor && wanted.on === phase.on;
                 });
+                if (written === false) this.applied.delete(id);
                 break;
             }
         })().catch(e => this.io.log('LCA light: ' + e.message)).then(() => { this.inFlight = null; });

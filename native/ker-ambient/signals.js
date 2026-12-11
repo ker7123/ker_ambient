@@ -72,12 +72,17 @@ function start(WANT, log) {
                     tick(() => p.subscribe({ name: n, onReceive: on[n] })).catch((e) => log(w.tag + '.' + n + ' subscribe: ' + (e && e.message || e)));
                 });
                 // a field's current value at once (a parked car notifies nothing until it changes), as bimmer-lab's kit does
-                const fetchAll = () => names.forEach((n) => {
-                    if (cfg.fields && cfg.fields[n] && cfg.fields[n].getter && typeof p.getValue === 'function')
-                        p.getValue(n, 3000).then(on[n], () => {});
-                });
+                let online = false, reading = false;
+                const fetchAll = () => {
+                    if (reading || (w.wanted && !w.wanted())) return;
+                    const fields = names.filter(n => cfg.fields && cfg.fields[n] && cfg.fields[n].getter && typeof p.getValue === 'function');
+                    reading = true;
+                    Promise.all(fields.map(n => p.getValue(n, 1000).then(v => { if (online) on[n](v); }, () => {}))).then(() => { reading = false; }, () => { reading = false; });
+                };
+                if (w.pollMs) setInterval(() => { if (online) fetchAll(); }, w.pollMs);
                 tick(() => { try {
                     return p.subscribeToAvailability((a) => {
+                        online = !!a;
                         if (w.available) w.available(!!a);
                         if (a) setImmediate(fetchAll);
                     });

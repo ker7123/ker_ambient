@@ -1,9 +1,9 @@
 {
   "id": "ker-ambient",
   "kind": "tool",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "title": "Ambient light (ker7123)",
-  "description": "Background service from boot. ker7123's own ambient light functions on his G02 X4. 0.3.0: turn signal light - the front door top line of that side (ID 3 right, 14 left; both with the hazard lights) blinks amber with the car's own rhythm (640 ms), started and re-synced by the car's turn signal (de.bmw.body.Light Indicators, listened to only); on/off in the centre screen app \"Ambient test\" (kept across restarts). Colour commands: the body controller (BDC) job LAYERING_LIN_EIN (UDS 2E DA 5E) over the head unit's own diagnostic link; each light goes back to normal by itself after its time. Nothing else on the car is written (only that light job, the extended session and reads). The light tests of 0.1.x stay in the app. Log: /var/opt/ker-ambient/log/ambient.log, results: /var/opt/ker-ambient/results.txt.",
+  "description": "G02 ambient lighting service: RGB hold diagnostics, persistent PDC/LCA switches, read-only BDC mirror status and bounded fade-in turn trial. Stock safety functions unchanged; physical behavior requires vehicle verification.",
   "mguHmi": [
     "ID7"
   ],
@@ -38,6 +38,10 @@
     },
     {
       "path": "lca-bdc.js",
+      "mode": "0644"
+    },
+    {
+      "path": "turn-profile.js",
       "mode": "0644"
     }
   ],
