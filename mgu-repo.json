@@ -16,6 +16,26 @@
       }
     },
     {
+      "id": "ker_ambient_center",
+      "kind": "app",
+      "title": "ker_ambient",
+      "version": "0.3.3",
+      "path": "apps/ker_ambient_center",
+      "build": {
+        "python": "tools/build_center.py",
+        "args": ["{id}", "{version}", "{dir}"],
+        "sdk": "oap-sdk",
+        "shared": ["tools/mgu-center-kit.tar.gz"]
+      },
+      "mguHmi": ["ID7"],
+      "needs": ["renderer"],
+      "uninstallable": true,
+      "requires": {
+        "ker-ambient": "0.6.3",
+        "app-privacy": "1.0.0"
+      }
+    },
+    {
       "id": "ker_ambient_test",
       "kind": "app",
       "title": "Ambient test",

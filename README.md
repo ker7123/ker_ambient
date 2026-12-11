@@ -6,11 +6,9 @@ Own ambient light app for ker7123's 2020 BMW G02 X4 M40i (MGU, iDrive 7). MGU St
 
 The native ID7 app is in [apps/ker_ambient_center](apps/ker_ambient_center). It targets the G02's 1920 × 720 centre display and uses the MGU renderer's touch-enabled app area. The nine zones and three full-cabin presets use the existing Unix socket in service 0.6.3. The dashboard groups IDs 9 and 10. The existing Ambient test app still handles individual light IDs and RGB boundary tests.
 
-To build a Korean package, copy `apps/ker_ambient_center` into the `apps/` folder of the [MGU App Kit](https://github.com/cauliflowermossgrape/idrive7-apps/tree/3fed1429b8f77b0b46d3aec0aec455f03296d4e8), supply the BMW `oap-sdk` from the target head unit, and run:
+Add `ker7123/ker_ambient` as an MGU Store source on branch `main`. The Store reads the app and service versions in `mgu-repo.json`. On install or update, it supplies the BMW SDK from the head unit and runs `tools/build_center.py` there to produce the Korean OAP package. The repository carries the application source and the SDK-free build tools.
 
-```sh
-python kit/tools/build.py ker_ambient_center --language ko
-```
+For releases, keep the centre app version in `apps/ker_ambient_center/app.json` and `mgu-repo.json` in sync. The app requires a touch-capable MGU renderer. The bundled build and runtime subset comes from the [MIT MGU App Kit](https://github.com/cauliflowermossgrape/idrive7-apps/tree/3fed1429b8f77b0b46d3aec0aec455f03296d4e8). To regenerate it, run `python tools/vendor_center_kit.py <pinned App Kit checkout>`.
 
 The hardware applies solid RGB when the slider is released or the HEX code is confirmed. The service uses the BDC's timed override of up to 254 seconds. In **Effects**, select Solid, Fade or Rainbow and run the light effect trial on the selected zone. The BDC runs one short sequence and then restores the previous lighting. Fade and rainbow advance in steps at the pace of the BDC replies.
 
