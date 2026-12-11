@@ -2,13 +2,43 @@
 
 Own ambient light app for ker7123's 2020 BMW G02 X4 M40i (MGU, iDrive 7). MGU Store source: add this repository (`mgu-repo.json`).
 
+## Centre display app
+
+The native ID7 app is in [apps/ker_ambient_center](apps/ker_ambient_center). It targets the G02's 1920 × 720 centre display and uses the MGU renderer's touch-enabled app area. The nine zones and three full-cabin presets use the existing Unix socket in service 0.6.3. The dashboard groups IDs 9 and 10. The existing Ambient test app still handles individual light IDs and RGB boundary tests.
+
+To build a Korean package, copy `apps/ker_ambient_center` into the `apps/` folder of the [MGU App Kit](https://github.com/cauliflowermossgrape/idrive7-apps/tree/3fed1429b8f77b0b46d3aec0aec455f03296d4e8), supply the BMW `oap-sdk` from the target head unit, and run:
+
+```sh
+python kit/tools/build.py ker_ambient_center --language ko
+```
+
+The hardware applies solid RGB when the slider is released or the HEX code is confirmed. The service uses the BDC's timed override of up to 254 seconds. In **Effects**, select Solid, Fade or Rainbow and run the light effect trial on the selected zone. The BDC runs one short sequence and then restores the previous lighting. Fade and rainbow advance in steps at the pace of the BDC replies.
+
+### Test without the car
+
+Run `node test/ambient-smoke.js` from this repository. It starts an isolated simulated BDC and checks all nine zones, presets, effects, PDC, and the blind-spot/turn-signal sequence.
+
+To try those inputs from the centre UI, run the App Kit emulator and the service with the same `KER_AMBIENT_CTL` path. Start the service with `KER_AMBIENT_FAKE=1` and use a separate `KER_AMBIENT_STATE` directory. **Settings** shows the simulated PDC, blind-spot and right-turn buttons when connected to the simulated service. The simulated signals expire just as live samples do.
+
+### Parking light trial
+
+The switch in **Special functions** enables a supplementary cabin light test for the current service session. The app reads the 8 named sectors in each PDC front/rear packet and the 6 flank protection fields per side from FASuS. The December 9 logs contain 344 front, 662 rear, 856 left-flank, and 1,349 right-flank samples. Each corner uses the mid-door lamp (IDs 13, 2, 16 and 5). The provisional raw-value thresholds are green up to 100, amber up to 60 and red up to 30. Values 253–255 clear that sensor's contribution, and samples age out after 2.5 seconds. The side groups provisionally use the first three values for the front door and the last three for the rear door.
+
+In **Settings**, select a single cabin position and run its light test. The center panel reports the elapsed time to the BDC replies and the number of acknowledged lamps. Use a video to measure when the lamp visibly changes. Below that, compare the last raw sensor values with a measured distance and verify front/rear and left/right ordering. Unrecognized message structures are logged in `/var/opt/ker-ambient/log/ambient.log`. The app leaves the factory PDC displays and warnings to the vehicle.
+
+### Blind-spot light trial
+
+The switch in **Special functions** enables the supplementary blind-spot light for the current service session. It uses the catalog's `lateralCollisionAvoidanceQualifiers` and its typed left/right lane-change warning stages. An active warning lights the front upper door strip on that side steady amber (14 left, 3 right). The driver's same-side turn signal changes it to flashing red, including when the app's separate turn-signal lighting toggle is off. The opposite turn signal and hazards leave the warning amber. If the driver cancels the turn signal while the warning remains, amber returns. A warning takes priority on its side. When the warning clears, that strip resumes the app's turn signal lighting if it is active or returns to the prior lighting.
+
+The December 9 logs show the LCA proxy initialized, with service availability false and no warning samples. The UI shows service availability and decoded stages. The service records the raw mirror event for comparison in a live test. Stage decoding was verified with catalog-based samples. Live warning receipt, timing and the vehicle's physical lights require an on-car check.
+
 ## 0.3.0: turn signal light
 
 The front door top line of that side (ID 3 right, 14 left; both for the hazard lights) blinks amber with the car's own turn signal rhythm (640 ms). On/off from the centre screen app. The light tests of 0.1.x are still in the app.
 
 | Store item | What it is |
 |---|---|
-| **Ambient light (ker7123)** (`ker-ambient` 0.3.0) | Background service. Sends the BDC job LAYERING_LIN_EIN (`2E DA 5E`, fallback `2E E3 D1`) over the head unit's diagnostic link. |
+| **Ambient light (ker7123)** (`ker-ambient` 0.6.3) | Background service. Sends the BDC job LAYERING_LIN_EIN (`2E DA 5E`, fallback `2E E3 D1`) over the head unit's diagnostic link. |
 | **Ambient test** (`ker_ambient_test` 0.3.0) | Centre screen page: step through the IDs (each lit alone for 30 s), colour, 5 s light, sweep IDs 1–31, speed test, stop. |
 
 Request bytes: `2E DA 5E [ID 0-31] [1 on / 0 off] [brightness 0-100] [R] [G] [B] [seconds 0-254]` to the BDC (0x40).
@@ -19,8 +49,8 @@ Only these requests can leave the service: the two light jobs, reads (`22`), ses
 See [docs/TEST-PLAN.md](docs/TEST-PLAN.md) for the car test.
 
 ## Planned (after the test)
-- Blind spot (LCA): amber, red blink with the turn signal.
-- Parking sensors: the zone nearest the obstacle changes colour by distance (PDC front/rear 4+4 sectors, side protection 6+6).
+- Blind spot (LCA): confirm live availability and the normal and acute stages against the factory mirror warning.
+- Parking sensors: verify the raw distance unit, sensor order and visible response time on the car.
 
 ## Car results
 - 2026-12-10, ker-ambient 0.1.0: `2E DA 5E` accepted by the BDC in the **default session** for IDs 1–31 (no extended session, no security access); lights around the cabin changed colour during the sweep.

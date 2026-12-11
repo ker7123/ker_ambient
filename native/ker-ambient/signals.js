@@ -47,7 +47,9 @@ function start(WANT, log) {
     function one(w, tries) {
         const entry = catalogEntry(w.id);
         if (!entry) { if (tries === 0) log(w.tag + ': not in the catalog'); return; }
-        const inst = entry.instances ? Object.keys(entry.instances)[0] : '1';
+        const catalogInstances = db.instanceIDs && db.instanceIDs[w.id];
+        const instances = entry.instances || catalogInstances || {};
+        const inst = w.inst || Object.keys(instances)[0] || '1';
         w.inst = inst;
         // notified names only: one without a notifier makes the generated proxy fail as a whole (seen with VSM on the car)
         const has = (n) => (entry.fields && entry.fields[n] && entry.fields[n].notifier) || (entry.events && entry.events[n]);
@@ -55,7 +57,9 @@ function start(WANT, log) {
         const missing = Object.keys(w.names).filter((n) => !has(n));
         if (tries === 0) log(w.tag + ': service ' + entry.serviceId + ' inst ' + inst + ', ' + names.join(',') + (missing.length ? '; not in the car: ' + missing.join(',') : ''));
         if (!names.length) return;
-        const ways = [['direct', () => configDirect(entry)], ['generator', () => configGenerated(w, names)]];
+        const direct = ['direct', () => configDirect(entry)];
+        const generated = ['generator', () => configGenerated(w, names)];
+        const ways = w.generateFirst ? [generated, direct] : [direct, generated];
         const tryWay = (i) => {
             if (i >= ways.length) { if (tries < 600) setTimeout(() => one(w, tries + 1), RETRY_MS); return; }
             let cfg; try { cfg = ways[i][1](); } catch (e) { if (tries === 0) log(w.tag + ' ' + ways[i][0] + ' config: ' + e.message); tryWay(i + 1); return; }
@@ -72,7 +76,12 @@ function start(WANT, log) {
                     if (cfg.fields && cfg.fields[n] && cfg.fields[n].getter && typeof p.getValue === 'function')
                         p.getValue(n, 3000).then(on[n], () => {});
                 });
-                tick(() => { try { return p.subscribeToAvailability((a) => { if (a) setImmediate(fetchAll); }); } catch (e) { return null; } });
+                tick(() => { try {
+                    return p.subscribeToAvailability((a) => {
+                        if (w.available) w.available(!!a);
+                        if (a) setImmediate(fetchAll);
+                    });
+                } catch (e) { return null; } });
             }, (e) => { if (tries === 0 || tries % 30 === 0) log(w.tag + ' ' + ways[i][0] + ': ' + (e && e.message || e)); tryWay(i + 1); });
         };
         tryWay(0);

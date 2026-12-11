@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.3.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.6.3: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - 6-step RGB boundary test (128..255) allowing 0xFF per-channel verification.
@@ -10,6 +10,11 @@
 //                | {"cmd":"rgb", id, rgb:[r,g,b], sec, alone}   (0..255 allowed for boundary test)
 //                | {"cmd":"zone", zone:"upper"|"lower", rgb:[r,g,b], sec} (clamped 0..254)
 //                | {"cmd":"slotSave", idx:0..2, rgb:[r,g,b]}    (clamped 0..254)
+//                | {"cmd":"scene", colors:{"dash":[r,g,b], ...}}
+//                | {"cmd":"sceneSave"|"sceneLoad", idx:0..2}
+//                | {"cmd":"pdc", on:true|false} | {"cmd":"zoneTest", zone:"dash"|...}
+//                | {"cmd":"lca", on:true|false}
+//                | {"cmd":"effectTest", zone:"dash"|..., effect:"solid"|"fade"|"rainbow", rgb:[r,g,b]}
 //                | {"cmd":"sweep", from, to, sec, color}
 //                | {"cmd":"speed", id, n} | {"cmd":"fast", id, n} | {"cmd":"colours", id, gap}
 //                | {"cmd":"blink", id, n} | {"cmd":"probe"} | {"cmd":"turn", on:true|false} | {"cmd":"stop"}
@@ -17,8 +22,10 @@
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
+const { ParkingLights } = require('./pdc');
+const { LaneChangeLights, FRONT_UPPER } = require('./lca');
 
-const VERSION = '0.3.0';
+const VERSION = '0.6.3';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -31,6 +38,14 @@ const ZONES = {
     upper: [3, 6, 10, 14, 17],
     lower: [1, 2, 4, 5, 7, 8, 9, 11, 12, 13, 15, 16, 18]
 };
+const CABIN = {
+    dash: [9, 10], frontLeftUpper: [13, 14], frontLeftLower: [11, 12],
+    frontRightUpper: [2, 3], frontRightLower: [1, 8],
+    rearLeftUpper: [16, 17], rearLeftLower: [15, 18],
+    rearRightUpper: [5, 6], rearRightLower: [4, 7]
+};
+const CABIN_KEYS = Object.keys(CABIN);
+const cabinOverrides = new Map();
 
 /* ------------------------------------------------------------------ log */
 function mkdirs(d) { try { fs.mkdirSync(d); } catch (e) { if (e.code === 'ENOENT') { mkdirs(path.dirname(d)); fs.mkdirSync(d); } else if (e.code !== 'EEXIST') throw e; } }
@@ -67,8 +82,20 @@ function cleanRgb(rgb, max) {
 }
 const config = {
     zones: { upper: [215, 110, 20], lower: [0, 32, 254] },
-    slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]]
+    slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
+    cabin: {},
+    scenes: [null, null, null]
 };
+function cabinColors(value) {
+    const colors = {};
+    CABIN_KEYS.forEach((key) => {
+        const rgb = value && value[key];
+        if (Array.isArray(rgb) && rgb.length === 3 && rgb.every(Number.isFinite)) {
+            colors[key] = cleanRgb(rgb, 254);
+        }
+    });
+    return colors;
+}
 function loadConfig() {
     try {
         const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
@@ -81,10 +108,29 @@ function loadConfig() {
                 if (raw.slots[i]) config.slots[i] = cleanRgb(raw.slots[i], 254);
             }
         }
+        if (raw) {
+            config.cabin = cabinColors(raw.cabin);
+            if (Array.isArray(raw.scenes)) {
+                config.scenes = config.scenes.map((empty, idx) => {
+                    const scene = cabinColors(raw.scenes[idx]);
+                    return CABIN_KEYS.every((key) => scene[key]) ? scene : empty;
+                });
+            }
+        }
     } catch (e) {}
+    CABIN_KEYS.forEach((key) => {
+        if (!config.cabin[key]) config.cabin[key] = [224, 128, 3];
+    });
 }
 function saveConfig() {
-    try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + '\n'); } catch (e) { log('config save: ' + e.message); }
+    try {
+        fs.writeFileSync(CONFIG_FILE + '.tmp', JSON.stringify(config, null, 2) + '\n');
+        fs.renameSync(CONFIG_FILE + '.tmp', CONFIG_FILE);
+        return true;
+    } catch (e) {
+        log('config save: ' + e.message);
+        return false;
+    }
 }
 loadConfig();
 
@@ -225,6 +271,76 @@ async function applyZone(zone, rawRgb, sec) {
     result(zone + ' [' + rgb.join(',') + ']: ' + ok + '/' + ids.length + ' OK' + (stopFlag ? ' (stopped)' : ''));
 }
 
+async function applyCabin(colors) {
+    Object.assign(config.cabin, colors);
+    saveConfig();
+    const groups = Object.keys(colors);
+    let total = 0, ok = 0;
+    for (const key of groups) {
+        for (const id of CABIN[key]) {
+            if (stopFlag) break;
+            total++;
+            const rgb = colors[key];
+            cabinOverrides.set(id, { rgb: rgb, until: Date.now() + 254000 });
+            if (turnOwns(id)) { ok++; continue; }
+            await set(id, rgb, 0, false);
+            if (stopFlag) break;
+            if (turnOwns(id)) { ok++; continue; }
+            const reply = await set(id, rgb, 254, true);
+            if (reply.ok) { ok++; answered.add(id); }
+            else cabinOverrides.delete(id);
+        }
+    }
+    result('Cabin: ' + ok + '/' + total + ' OK' + (stopFlag ? ' (stopped)' : ''));
+}
+
+async function restoreCabinLamp(id) {
+    const prior = cabinOverrides.get(id);
+    await set(id, COLORS.red, 0, false);
+    if (stopFlag || turnOwns(id) || !prior || prior !== cabinOverrides.get(id)) return;
+    const seconds = Math.ceil((prior.until - Date.now()) / 1000);
+    if (seconds > 0) await set(id, prior.rgb, seconds, true);
+}
+
+let lastZoneTest = null;
+async function testCabinZone(zone, effect, color) {
+    const ids = CABIN[zone];
+    const rgb = color || [224, 128, 3];
+    const palette = {
+        solid: [rgb],
+        fade: [0.25, 0.55, 1, 0.55, 0.25].map(scale => rgb.map(value => Math.round(value * scale))),
+        rainbow: [[254, 0, 0], [224, 128, 3], [0, 128, 0], [0, 32, 254], [144, 0, 254]]
+    };
+    const frames = palette[effect || 'solid'];
+    const changed = new Set();
+    const start = Date.now();
+    let ok = 0;
+    try {
+        for (const frame of frames) {
+            if (stopFlag) break;
+            for (const id of ids) {
+                if (stopFlag) break;
+                if (turnOwns(id)) continue;
+                changed.add(id);
+                await set(id, frame, 0, false);
+                if (stopFlag) break;
+                if (turnOwns(id)) continue;
+                const reply = await set(id, frame, 3, true);
+                if (reply.ok) ok++;
+            }
+            if (frames.length > 1 && !stopFlag) await sleep(250);
+        }
+        lastZoneTest = { zone: zone, effect: effect || null, ms: Date.now() - start, ok: ok, total: ids.length * frames.length };
+        result('Zone test ' + zone + (effect ? ' ' + effect : '') + ': ' + ok + '/' + lastZoneTest.total + ' OK, ' + lastZoneTest.ms + ' ms' +
+            (stopFlag ? ' (stopped)' : ''));
+        for (let i = 0; i < 20 && !stopFlag; i++) await sleep(100);
+    } finally {
+        for (const id of changed) {
+            if (!turnOwns(id)) await restoreCabinLamp(id).catch(e => log('zone test restore: ' + e.message));
+        }
+    }
+}
+
 function saveSlot(idx, rawRgb) {
     const i = idx | 0;
     if (i < 0 || i > 2) return;
@@ -316,6 +432,7 @@ async function fast(id, n) {
 
 async function allOff() {
     lit = null;
+    cabinOverrides.clear();
     const ids = Array.from(answered);
     for (let i = 0; i < ids.length; i++) await set(ids[i], COLORS.red, 0, false).catch(() => {});
 }
@@ -323,7 +440,8 @@ async function allOff() {
 function run(name, fn) {
     if (task) { result('busy with ' + task + ', press Stop first'); return; }
     task = name; stopFlag = false; push();
-    fn().catch((e) => result(name + ' failed: ' + (e && e.message || e))).then(() => { task = null; now = ''; push(); });
+    pdc.pause().then(() => lca.pause()).then(fn).catch((e) => result(name + ' failed: ' + (e && e.message || e)))
+        .then(() => { task = null; now = ''; push(); });
 }
 
 async function probe() {
@@ -334,7 +452,7 @@ async function probe() {
 }
 
 /* ------------------------------------------------------------------ turn signal */
-const TURN_IDS = { right: [3], left: [14], both: [3, 14] };
+const TURN_IDS = { right: [FRONT_UPPER.right], left: [FRONT_UPPER.left], both: [FRONT_UPPER.right, FRONT_UPPER.left] };
 const AMBER = [254, 90, 0];
 const PERIOD = 640, ON_MS = 320;
 const LEAD_MS = +process.env.KER_AMBIENT_LEAD || 100;
@@ -342,28 +460,55 @@ const TURN_FILE = path.join(STATE, 'turn');
 let turnEnabled = true;
 try { turnEnabled = fs.readFileSync(TURN_FILE, 'utf8').trim() !== '0'; } catch (e) {}
 let turnDir = null, turnAnchor = 0, turnGen = 0, turnLit = [];
+function turnOwns(id) {
+    return turnDir !== null && TURN_IDS[turnDir].indexOf(id) !== -1;
+}
+function laneOwns(id) {
+    return lca.owns(id, !task && !stopFlag);
+}
+async function releaseTurn(id, gen) {
+    if (laneOwns(id)) return;
+    const prior = cabinOverrides.get(id);
+    await set(id, AMBER, 0, false);
+    if (gen !== turnGen || turnOwns(id) || laneOwns(id) || !prior || prior !== cabinOverrides.get(id)) return;
+    const seconds = Math.ceil((prior.until - Date.now()) / 1000);
+    if (seconds > 0) await set(id, prior.rgb, seconds, true);
+}
 function setTurnEnabled(on) {
     turnEnabled = !!on;
     try { fs.writeFileSync(TURN_FILE, turnEnabled ? '1\n' : '0\n'); } catch (e) {}
     log('turn signal light ' + (turnEnabled ? 'on' : 'off'));
-    if (!turnEnabled) turnStop();
+    if (!turnEnabled && turnDir) turnStop();
     push();
 }
 function onIndicators(v) {
     if (!v || typeof v !== 'object') return;
     const d = String(v.statusIndicateDirection || ''), st = String(v.statusIndicateDirectionStop || '');
     const dir = /RECHTS_EIN/.test(d) ? 'right' : /LINKS_EIN/.test(d) ? 'left' : /BEIDE_BLINKER_EIN/.test(d) ? 'both' : null;
-    if (!dir) { if (turnDir) log('turn signal off'); turnStop(); return; }
+    lca.setIndicator(dir);
+    if (!dir) {
+        if (turnDir) { log('turn signal off'); turnStop(); }
+        return;
+    }
     if (!turnEnabled || !tasu) return;
     if (dir !== turnDir || /NEUEN_BLINKTAKT/.test(st)) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
     else if (/SYNCHRONISATION/.test(st)) turnAnchor = Date.now();
 }
 function turnStart(dir) {
     const gen = ++turnGen;
-    const old = turnLit.filter((id) => TURN_IDS[dir].indexOf(id) < 0);
+    const old = turnDir ? TURN_IDS[turnDir].filter((id) => TURN_IDS[dir].indexOf(id) < 0) : [];
+    const newlyOwned = TURN_IDS[dir].filter((id) => !turnOwns(id));
+    turnLit = turnLit.filter((id) => old.indexOf(id) < 0);
     turnDir = dir; turnAnchor = Date.now(); push();
     (async () => {
-        for (let i = 0; i < old.length; i++) await set(old[i], AMBER, 0, false).catch(() => {});
+        for (const id of old) {
+            if (gen !== turnGen) return;
+            await releaseTurn(id, gen).catch(() => {});
+        }
+        for (const id of newlyOwned) {
+            if (gen !== turnGen) return;
+            if (cabinOverrides.has(id) && !laneOwns(id)) await set(id, AMBER, 0, false).catch(() => {});
+        }
         let shown = null;
         while (gen === turnGen) {
             const ph = (((Date.now() + LEAD_MS - turnAnchor) % PERIOD) + PERIOD) % PERIOD;
@@ -373,6 +518,7 @@ function turnStart(dir) {
                 for (let i = 0; i < TURN_IDS[dir].length; i++) {
                     const id = TURN_IDS[dir][i];
                     if (gen !== turnGen) break;
+                    if (laneOwns(id)) continue;
                     const r = await set(id, AMBER, want ? 1 : 0, want).catch((e) => ({ ok: false, text: String(e.message || e) }));
                     if (want && r.ok && turnLit.indexOf(id) < 0) turnLit.push(id);
                     if (!r.ok) log('turn ' + id + ' ' + (want ? 'on' : 'off') + ': ' + r.text);
@@ -385,10 +531,37 @@ function turnStart(dir) {
     })().catch((e) => log('turn: ' + (e && e.message || e)));
 }
 function turnStop() {
-    turnGen++;
-    const litIds = turnLit; turnLit = []; turnDir = null; push();
-    litIds.forEach((id) => set(id, AMBER, 0, false).catch(() => {}));
+    const gen = ++turnGen;
+    const litIds = turnDir ? TURN_IDS[turnDir].slice() : turnLit;
+    turnLit = []; turnDir = null; push();
+    litIds.forEach((id) => releaseTurn(id, gen).catch(() => {}));
 }
+
+const pdc = new ParkingLights({
+    log: log,
+    blocked: () => !tasu || !avail || !!task || !!turnDir || stopFlag || lca.busy(),
+    write: async (id, rgb, seconds, stillWanted) => {
+        if (!stillWanted()) return false;
+        await set(id, rgb, 0, false);
+        if (!stillWanted()) return false;
+        const reply = await set(id, rgb, seconds, true);
+        return reply.ok;
+    },
+    restore: restoreCabinLamp
+});
+const lca = new LaneChangeLights({
+    log: log,
+    blocked: () => !tasu || !avail || !!task || stopFlag || !!pdc.inFlight,
+    write: async (id, rgb, seconds, stillWanted) => {
+        if (!stillWanted()) return;
+        const off = await set(id, rgb, 0, false);
+        if (!seconds || !stillWanted()) return;
+        const on = await set(id, rgb, seconds, true);
+        if (off.ok && on.ok) log('LCA lamp ' + id + ' ' + hexs(rgb));
+    },
+    restore: restoreCabinLamp
+});
+setInterval(() => { lca.tick(); pdc.tick(); }, 150);
 
 /* ------------------------------------------------------------------ control socket */
 const clients = new Set();
@@ -398,9 +571,14 @@ function status() {
         task: task, now: now, lines: lines,
         answered: Array.from(answered).sort((a, b) => a - b),
         turn: { enabled: turnEnabled, dir: turnDir },
+        pdc: pdc.status(),
+        lca: lca.status(),
+        zoneTest: lastZoneTest,
         config: {
             zones: { upper: config.zones.upper.slice(), lower: config.zones.lower.slice() },
-            slots: config.slots.map((s) => s.slice())
+            slots: config.slots.map((s) => s.slice()),
+            cabin: config.cabin,
+            scenes: config.scenes
         }
     };
 }
@@ -411,6 +589,21 @@ function command(m) {
     else if (m.cmd === 'rgb') run('rgb', () => lightRgb(id, m.rgb, m.sec, m.alone !== false));
     else if (m.cmd === 'zone') run('zone', () => applyZone(m.zone, m.rgb, m.sec));
     else if (m.cmd === 'slotSave') saveSlot(m.idx, m.rgb);
+    else if (m.cmd === 'scene') {
+        const colors = cabinColors(m.colors);
+        if (Object.keys(colors).length) run('cabin', () => applyCabin(colors));
+    } else if ((m.cmd === 'sceneSave' || m.cmd === 'sceneLoad') &&
+        Number.isInteger(m.idx) && m.idx >= 0 && m.idx < config.scenes.length) {
+        if (m.cmd === 'sceneSave') {
+            const previous = config.scenes[m.idx];
+            config.scenes[m.idx] = cabinColors(config.cabin);
+            const saved = saveConfig();
+            if (!saved) config.scenes[m.idx] = previous;
+            result('Scene ' + (m.idx + 1) + (saved ? ' saved' : ' save failed'));
+        } else if (config.scenes[m.idx]) {
+            run('cabin', () => applyCabin(config.scenes[m.idx]));
+        }
+    }
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
     else if (m.cmd === 'speed') run('speed', () => speed(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'colours') run('colours', () => colours(id, Math.max(300, Math.min(5000, Math.max(2500, m.gap || 2500)))));
@@ -418,9 +611,20 @@ function command(m) {
     else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);
     else if (m.cmd === 'turn') setTurnEnabled(m.on);
+    else if (m.cmd === 'pdc' && typeof m.on === 'boolean') pdc.enable(m.on);
+    else if (m.cmd === 'lca' && typeof m.on === 'boolean') lca.enable(m.on);
+    else if (m.cmd === 'zoneTest' && CABIN_KEYS.includes(m.zone)) run('zone test', () => testCabinZone(m.zone));
+    else if (m.cmd === 'effectTest' && CABIN_KEYS.includes(m.zone) && ['solid', 'fade', 'rainbow'].includes(m.effect)) {
+        run('effect test', () => testCabinZone(m.zone, m.effect, cleanRgb(m.rgb, 254)));
+    }
+    else if (m.cmd === 'fakePdc' && process.env.KER_AMBIENT_FAKE) pdc.receive(m.source, m.v);
+    else if (m.cmd === 'fakeLca' && process.env.KER_AMBIENT_FAKE) lca.receive(m.v);
+    else if (m.cmd === 'fakeLcaAvailability' && process.env.KER_AMBIENT_FAKE) lca.availability(!!m.on);
     else if (m.cmd === 'fakeIndicators' && process.env.KER_AMBIENT_FAKE) onIndicators(m.v);
     else if (m.cmd === 'stop') {
         stopFlag = true;
+        pdc.enable(false);
+        lca.enable(false);
         const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
         wait().then(() => run('all off', () => allOff().then(() => result('all lights back to normal'))));
     }
@@ -458,6 +662,28 @@ function command(m) {
 connect().then(() => {
     if (link) { tasu = new Tasu(link, log); run('probe', probe); }
     push();
-    if (!process.env.KER_AMBIENT_FAKE) require('./signals').start([{ id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } }], log);
+    if (!process.env.KER_AMBIENT_FAKE) require('./signals').start([
+        { id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } },
+        { id: 'de.bmw.dass.ParkDistanceInformation', tag: 'PDC', generateFirst: true, names: {
+            FrontDistanceNotificationPDC2: v => pdc.receive('front', v),
+            RearDistanceNotificationPDC2: v => pdc.receive('rear', v)
+        } },
+        { id: 'de.bmw.infotainment.fasus.FASuS', tag: 'FASuS', generateFirst: true, names: {
+            statusDistanceSideProtectionLeft: v => pdc.receive('left', v),
+            statusDistanceSideProtectionRight: v => pdc.receive('right', v)
+        } },
+        { id: 'de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance', tag: 'LCA', generateFirst: true,
+            available: on => lca.availability(on), names: {
+                lateralCollisionAvoidanceQualifiers: v => lca.receive(v),
+                requestWarningSteeringWheelExteriorMirror: v => lca.observeMirror(v)
+            } }
+    ], log);
 });
-process.on('SIGTERM', () => { stopFlag = true; log('stopping'); allOff().catch(() => {}).then(() => process.exit(0)); setTimeout(() => process.exit(0), 3000); });
+process.on('SIGTERM', () => {
+    stopFlag = true;
+    pdc.enable(false);
+    lca.enable(false);
+    log('stopping');
+    pdc.pause().then(() => lca.pause()).then(allOff).catch(() => {}).then(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000);
+});
