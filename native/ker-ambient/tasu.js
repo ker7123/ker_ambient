@@ -41,28 +41,30 @@ class Tasu extends EventEmitter {
         this.emit('frame', { ecu: b[6], uds: b.slice(9) });
     }
 
-    async _send(target, sid, data) {
+    async _send(target, sid, data, canStart) {
         for (let attempt = 0; ; attempt++) {
+            if (canStart && !canStart()) return 'SKIPPED';
             const r = await this.link.call('sendTasuRequest', {
                 sourceAddress: TESTER, targetAddress: target, serviceID: sid, subroutineID: 0,
                 udsDataLength: data.length, udsData: Buffer.from(data), deadlockTime: 0,
             }, 8000);
             const v = r && typeof r === 'object' ? (r.TasuErrorEnum || Object.keys(r).map((k) => r[k]).find((x) => typeof x === 'string')) : r;
             const verdict = v === undefined ? 'NO_ERROR' : String(v);
-            if (!/TEMPORARILY_NOT_ACCEPTED|BUSY/i.test(verdict) || attempt >= 3) return verdict;
+            if (!/TEMPORARILY_NOT_ACCEPTED|BUSY/i.test(verdict) || attempt >= 3 || canStart) return verdict;
             await new Promise((res) => setTimeout(res, 300 * (attempt + 1)));
         }
     }
 
     /** One request to one unit, queued behind the previous one. Resolves { uds: reply bytes | null, ms, verdict }. */
-    request(target, sid, data, timeoutMs) {
-        const run = () => this._request(target, sid, data || [], timeoutMs || 3000);
+    request(target, sid, data, timeoutMs, canStart) {
+        const run = () => canStart && !canStart() ? { uds: null, ms: 0, verdict: 'SKIPPED' } :
+            this._request(target, sid, data || [], timeoutMs || 3000, canStart);
         const p = this.chain.then(run, run);
         this.chain = p.catch(() => {});
         return p;
     }
 
-    async _request(target, sid, data, timeoutMs) {
+    async _request(target, sid, data, timeoutMs, canStart) {
         const t0 = Date.now();
         // the reply must echo the request: 6E DA 5E for 2E DA 5E, 50 03 for 10 03 ...; or be a refusal of this service
         const echo = data.slice(0, sid === 0x2E || sid === 0x22 ? 2 : sid === 0x10 || sid === 0x3E ? 1 : 0);
@@ -79,7 +81,7 @@ class Tasu extends EventEmitter {
             this.on('frame', onFrame);
         });
         let verdict;
-        try { verdict = await this._send(target, sid, data); } catch (e) { verdict = 'call failed: ' + (e && e.message || e); }
+        try { verdict = await this._send(target, sid, data, canStart); } catch (e) { verdict = 'call failed: ' + (e && e.message || e); }
         let uds = null;
         if (/^(NO_ERROR|REQUEST_PENDING|0|1)$/.test(verdict)) {
             timer = setTimeout(() => done(null), timeoutMs);   // counted from when the transport took it

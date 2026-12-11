@@ -35,6 +35,10 @@
     {
       "path": "LICENSE-MIT",
       "mode": "0644"
+    },
+    {
+      "path": "lca-bdc.js",
+      "mode": "0644"
     }
   ],
   "units": [

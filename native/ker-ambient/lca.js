@@ -40,6 +40,7 @@ class LaneChangeLights {
 
     enable(on) {
         this.enabled = on;
+        if (!on) this.observation = null;
         this.tick();
     }
 
@@ -57,7 +58,11 @@ class LaneChangeLights {
     }
 
     receive(raw) {
-        const sides = decode(raw);
+        this.receiveSides(decode(raw), 'SOME/IP', raw);
+    }
+
+    receiveSides(sides, source, raw) {
+        if (!this.enabled) return;
         const now = Date.now();
         const previous = this.observation;
         this.seen = true;
@@ -69,7 +74,7 @@ class LaneChangeLights {
         });
         this.observation = { sides: sides, at: now, anchor: anchor };
         if (!previous || SIDES.some(side => previous.sides[side] !== sides[side])) {
-            this.io.log('LCA qualifiers: ' + sides.left + '/' + sides.right + ' ' + String(JSON.stringify(raw)).slice(0, 320));
+            this.io.log('LCA ' + source + ': ' + sides.left + '/' + sides.right + (raw ? ' ' + String(JSON.stringify(raw)).slice(0, 320) : ''));
         }
         this.tick();
     }

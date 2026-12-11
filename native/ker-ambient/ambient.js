@@ -24,6 +24,7 @@ const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 const { ParkingLights } = require('./pdc');
 const { LaneChangeLights, FRONT_UPPER } = require('./lca');
+const { BdcLcaReader } = require('./lca-bdc');
 
 const VERSION = '0.6.3';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
@@ -84,7 +85,8 @@ const config = {
     zones: { upper: [215, 110, 20], lower: [0, 32, 254] },
     slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
     cabin: {},
-    scenes: [null, null, null]
+    scenes: [null, null, null],
+    features: { pdc: false, lca: false }
 };
 function cabinColors(value) {
     const colors = {};
@@ -110,6 +112,10 @@ function loadConfig() {
         }
         if (raw) {
             config.cabin = cabinColors(raw.cabin);
+            if (raw.features) {
+                config.features.pdc = raw.features.pdc === true;
+                config.features.lca = raw.features.lca === true;
+            }
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
                     const scene = cabinColors(raw.scenes[idx]);
@@ -561,7 +567,43 @@ const lca = new LaneChangeLights({
     },
     restore: restoreCabinLamp
 });
-setInterval(() => { lca.tick(); pdc.tick(); }, 150);
+// Only read the mirror state while a fresh engine-running sample is present.
+let engineRpmAt = null, engineRpm = 0;
+function engineSample(value) {
+    const raw = value && value.actualValueRPMEngineCrankshaft;
+    engineRpm = typeof raw === 'number' && raw > 0 && raw < 65535 ? raw * 0.25 : 0;
+    engineRpmAt = engineRpm > 0 ? Date.now() : null;
+}
+function engineRunning() {
+    return engineRpmAt !== null && engineRpm > 0 && Date.now() - engineRpmAt < 2500;
+}
+const lcaReader = new BdcLcaReader({
+    now: Date.now,
+    wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && engineRunning(),
+    canRead: () => !task && !pdc.inFlight && !lca.inFlight,
+    read: guard => tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, guard),
+    publish: sides => lca.receiveSides(sides, 'BDC D347'),
+    clear: () => lca.availability(false),
+    log: log
+});
+function setFeature(name, on) {
+    const previous = config.features[name];
+    config.features[name] = on;
+    if (!saveConfig()) {
+        config.features[name] = previous;
+        // OFF must still stop the live function if the disk is unavailable.
+        if (!on) (name === 'pdc' ? pdc : lca).enable(false);
+        result(name + ' setting save failed');
+        return;
+    }
+    (name === 'pdc' ? pdc : lca).enable(on);
+    if (name === 'lca') lcaReader.tick();
+    log(name + ' setting ' + (on ? 'on' : 'off'));
+    push();
+}
+pdc.enable(config.features.pdc);
+lca.enable(config.features.lca);
+setInterval(() => { lcaReader.tick(); lca.tick(); pdc.tick(); }, 150);
 
 /* ------------------------------------------------------------------ control socket */
 const clients = new Set();
@@ -572,13 +614,14 @@ function status() {
         answered: Array.from(answered).sort((a, b) => a - b),
         turn: { enabled: turnEnabled, dir: turnDir },
         pdc: pdc.status(),
-        lca: lca.status(),
+        lca: Object.assign({}, lca.status(), { diagnostic: lcaReader.status(), engineRunning: engineRunning() }),
         zoneTest: lastZoneTest,
         config: {
             zones: { upper: config.zones.upper.slice(), lower: config.zones.lower.slice() },
             slots: config.slots.map((s) => s.slice()),
             cabin: config.cabin,
-            scenes: config.scenes
+            scenes: config.scenes,
+            features: config.features
         }
     };
 }
@@ -611,8 +654,8 @@ function command(m) {
     else if (m.cmd === 'fast') run('fast', () => fast(id, Math.max(2, Math.min(60, m.n || 20))));
     else if (m.cmd === 'probe') run('probe', probe);
     else if (m.cmd === 'turn') setTurnEnabled(m.on);
-    else if (m.cmd === 'pdc' && typeof m.on === 'boolean') pdc.enable(m.on);
-    else if (m.cmd === 'lca' && typeof m.on === 'boolean') lca.enable(m.on);
+    else if (m.cmd === 'pdc' && typeof m.on === 'boolean') setFeature('pdc', m.on);
+    else if (m.cmd === 'lca' && typeof m.on === 'boolean') setFeature('lca', m.on);
     else if (m.cmd === 'zoneTest' && CABIN_KEYS.includes(m.zone)) run('zone test', () => testCabinZone(m.zone));
     else if (m.cmd === 'effectTest' && CABIN_KEYS.includes(m.zone) && ['solid', 'fade', 'rainbow'].includes(m.effect)) {
         run('effect test', () => testCabinZone(m.zone, m.effect, cleanRgb(m.rgb, 254)));
@@ -623,8 +666,8 @@ function command(m) {
     else if (m.cmd === 'fakeIndicators' && process.env.KER_AMBIENT_FAKE) onIndicators(m.v);
     else if (m.cmd === 'stop') {
         stopFlag = true;
-        pdc.enable(false);
-        lca.enable(false);
+        setFeature('pdc', false);
+        setFeature('lca', false);
         const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
         wait().then(() => run('all off', () => allOff().then(() => result('all lights back to normal'))));
     }
@@ -664,6 +707,9 @@ connect().then(() => {
     push();
     if (!process.env.KER_AMBIENT_FAKE) require('./signals').start([
         { id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } },
+        { id: 'de.bmw.infotainment.vehicle.CDS', tag: 'LCA engine', generateFirst: true,
+            available: on => { if (!on) engineSample(null); },
+            names: { statusEngineSpeed2: engineSample } },
         { id: 'de.bmw.dass.ParkDistanceInformation', tag: 'PDC', generateFirst: true, names: {
             FrontDistanceNotificationPDC2: v => pdc.receive('front', v),
             RearDistanceNotificationPDC2: v => pdc.receive('rear', v)
@@ -673,8 +719,8 @@ connect().then(() => {
             statusDistanceSideProtectionRight: v => pdc.receive('right', v)
         } },
         { id: 'de.bmw.dass.driverassistanceapplications.LateralCollisionAvoidance', tag: 'LCA', generateFirst: true,
-            available: on => lca.availability(on), names: {
-                lateralCollisionAvoidanceQualifiers: v => lca.receive(v),
+            names: {
+                lateralCollisionAvoidanceQualifiers: v => lca.observeMirror(v),
                 requestWarningSteeringWheelExteriorMirror: v => lca.observeMirror(v)
             } }
     ], log);
@@ -683,6 +729,7 @@ process.on('SIGTERM', () => {
     stopFlag = true;
     pdc.enable(false);
     lca.enable(false);
+    lcaReader.tick();
     log('stopping');
     pdc.pause().then(() => lca.pause()).then(allOff).catch(() => {}).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);
