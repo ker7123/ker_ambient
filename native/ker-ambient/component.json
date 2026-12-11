@@ -1,7 +1,7 @@
 {
   "id": "ker-ambient",
   "kind": "tool",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "title": "Ambient light (ker7123)",
   "description": "G02 ambient lighting service: RGB hold diagnostics, persistent PDC/LCA switches, read-only BDC mirror status and bounded fade-in turn trial. Stock safety functions unchanged; physical behavior requires vehicle verification.",
   "mguHmi": [

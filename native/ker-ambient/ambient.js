@@ -27,7 +27,7 @@ const { LaneChangeLights, FRONT_UPPER } = require('./lca');
 const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 
-const VERSION = '0.6.5';
+const VERSION = '0.6.6';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -582,7 +582,7 @@ function engineRunning() {
 const lcaReader = new BdcLcaReader({
     now: Date.now,
     wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && engineRunning(),
-    canRead: () => !task && !pdc.inFlight && !lca.inFlight && !cabinRefresh && !turnDir && !doorBusy,
+    canRead: () => !task && !pdc.inFlight && !lca.inFlight && !cabinRefresh && !doorBusy,
     read: guard => tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, guard),
     publish: sides => lca.receiveSides(sides, 'BDC D347'),
     clear: () => lca.availability(false),
@@ -650,7 +650,7 @@ setInterval(async () => {
     try {
         const reply = await set(id, entry.rgb, 254, true);
         if (cabinOverrides.get(id) !== entry) return;
-        if (reply.ok) { entry.until = Date.now() + 254000; entry.refreshAt = Date.now() + 180000; }
+        if (reply.ok) { entry.until = Date.now() + 254000; entry.refreshAt = Date.now() + 180000; entry.needsRestore = false; }
         else { entry.needsRestore = true; entry.refreshAt = Date.now() + 10000; }
         log('Cabin refresh ID ' + id + ': ' + reply.text + ' ' + reply.ms + ' ms');
     } catch (e) { if (cabinOverrides.get(id) === entry) { entry.needsRestore = true; entry.refreshAt = Date.now() + 10000; } log('Cabin refresh failed: ' + e.message); }
@@ -787,7 +787,7 @@ connect().then(() => {
         } },
         { id: 'de.bmw.body.DoorsWindowsRoofMirrors', tag:'Doors', generateFirst:true, available:on=>{if(!on){doorAvailable=false;doorOpen={};}}, names:{CentralLockingSystemAndPanelStatus:receiveDoors} },
         { id: 'de.bmw.dass.parking.PDCFunctions', tag:'PDC function', generateFirst:true, names:{statusFunctionActivePDC:v=>pdc.observeActive(v)} },
-        { id: 'de.bmw.infotainment.fasus.FASuS', tag: 'FASuS', generateFirst: true, names: {
+        { id: 'de.bmw.infotainment.fasus.FASuS', tag: 'FASuS', generateFirst: true, available:on=>{if(!on)pdc.setActive(false,null);}, names: {
             statusPDCStatusFunction: v => pdc.setActive(pdcActive(v), v),
             statusDistanceSideProtectionLeft: v => pdc.receive('left', v),
             statusDistanceSideProtectionRight: v => pdc.receive('right', v)

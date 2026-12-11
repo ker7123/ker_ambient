@@ -62,7 +62,7 @@ class LaneChangeLights {
     }
 
     receiveSides(sides, source, raw) {
-        if (!this.enabled) return;
+        if (!this.enabled || !sides) return;
         const now = Date.now();
         const previous = this.observation;
         this.seen = true;
