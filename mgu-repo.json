@@ -5,7 +5,7 @@
       "id": "ker-ambient",
       "kind": "tool",
       "title": "Ambient light (ker7123)",
-      "version": "0.6.4",
+      "version": "0.6.5",
       "path": "native/ker-ambient",
       "mguHmi": [
         "ID7"
@@ -19,7 +19,7 @@
       "id": "ker_ambient_center",
       "kind": "app",
       "title": "ker_ambient",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "path": "apps/ker_ambient_center",
       "build": {
         "python": "tools/build_center.py",
@@ -41,7 +41,7 @@
       ],
       "uninstallable": true,
       "requires": {
-        "ker-ambient": "0.6.4",
+        "ker-ambient": "0.6.5",
         "app-privacy": "1.0.0"
       }
     },

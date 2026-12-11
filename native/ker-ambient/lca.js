@@ -135,8 +135,7 @@ class LaneChangeLights {
         if (!side && (!sample || (!sample.sides.left && !sample.sides.right))) return;
         this.inFlight = (async () => {
             if (side) {
-                await this.io.restore(FRONT_UPPER[side]);
-                this.applied.delete(FRONT_UPPER[side]);
+                if (await this.io.restore(FRONT_UPPER[side]) !== false) this.applied.delete(FRONT_UPPER[side]);
                 return;
             }
             if (!sample) return;
@@ -147,7 +146,7 @@ class LaneChangeLights {
                 const id = FRONT_UPPER[name], last = this.applied.get(id);
                 const phase = this.phase(sample, name, now);
                 if (last && last.blink === phase.blink && last.on === phase.on &&
-                    last.anchor === phase.anchor && (!phase.on || now - last.at < REFRESH_MS)) continue;
+                    last.anchor === phase.anchor && now - last.at < REFRESH_MS) continue;
                 this.applied.set(id, { blink: phase.blink, on: phase.on, anchor: phase.anchor, at: now });
                 const written = await this.io.write(id, phase.blink ? RED : AMBER, phase.on ? HOLD_SEC : 0, () => {
                     const live = this.enabled && this.current();

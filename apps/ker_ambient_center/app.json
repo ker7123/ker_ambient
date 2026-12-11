@@ -2,7 +2,7 @@
   "id": "ker_ambient_center",
   "title": "ker_ambient",
   "description": "Nine-zone RGB ambient lighting for the BMW G02 centre display",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "vendor": "ker7123",
   "loggingId": "KAMB",
   "iconGlyph": "AMB",
@@ -32,6 +32,6 @@
     }
   ],
   "requires": {
-    "ker-ambient": "0.6.4"
+    "ker-ambient": "0.6.5"
   }
 }

@@ -2,7 +2,7 @@
 'use strict';
 
 // One mid-door light per corner. The front upper lights are shared by turn and LCA.
-const CORNERS = { frontLeft: 13, frontRight: 2, rearLeft: 16, rearRight: 5 };
+const CORNERS = { frontLeft: 14, frontRight: 3, rearLeft: 17, rearRight: 6 };
 const LIMITS = [30, 60, 100]; // Raw sensor values, pending calibration on this car.
 const COLORS = [[254, 0, 0], [224, 128, 3], [0, 128, 0]];
 const FRESH_MS = 2500, HOLD_SEC = 3, REFRESH_MS = 2000;
@@ -71,6 +71,7 @@ class ParkingLights {
     constructor(options) {
         this.io = options;
         this.enabled = false;
+        this.active = false; this.activeRaw = null; this.nativeRaw = null;
         this.samples = {};
         this.format = {};
         this.applied = new Map();
@@ -83,6 +84,13 @@ class ParkingLights {
         this.tick();
     }
 
+    setActive(on, raw) {
+        if (this.active !== on || JSON.stringify(raw) !== JSON.stringify(this.activeRaw)) this.io.log('PDC active ' + on + ' ' + JSON.stringify(raw));
+        this.active = on; this.activeRaw = raw;
+        if (!on) this.samples = {};
+        this.tick();
+    }
+    observeActive(raw) { const key=JSON.stringify(raw); if(key!==this.nativeRaw){ this.nativeRaw=key; this.io.log('PDC native qualifier '+key.slice(0,320)); } }
     receive(source, raw) {
         if (!Object.prototype.hasOwnProperty.call(SOURCES, source)) return;
         const values = decode(source, raw);
@@ -109,7 +117,7 @@ class ParkingLights {
 
     distances(ranges) {
         const r = ranges;
-        const active = [r.front, r.rear].some(values => values && values.some(n => n <= 253));
+        const active = this.active && [r.front, r.rear].some(values => values && values.some(n => n < 253));
         if (!active) return {};
         const part = (a, start, end) => a ? a.slice(start, end) : [];
         return {
@@ -126,12 +134,12 @@ class ParkingLights {
         Object.keys(SOURCES).forEach(source => {
             last[source] = this.samples[source] ? this.samples[source].values : null;
         });
-        return { enabled: this.enabled, ranges: ranges, last: last, format: this.format,
+        return { enabled: this.enabled, active: this.active, activeRaw: this.activeRaw, ranges: ranges, last: last, format: this.format,
             distances: this.distances(ranges), limits: LIMITS };
     }
 
     async release(id) {
-        await this.io.restore(id);
+        if (await this.io.restore(id) === false) return;
         this.applied.delete(id);
         this.io.log('PDC lamp ' + id + ' restored');
     }

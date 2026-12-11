@@ -96,8 +96,11 @@ mgu.run({
             return selected.length ? current(selected[selected.length - 1]) : null;
         }
         function setColor(color) {
-            selected.forEach(key => { pending[key] = color; });
+            selected.forEach(key => { if (hex(current(key)) !== hex(color)) pending[key] = color.slice(); });
             lastMessage = '';
+        }
+        function selectGroup(keys) {
+            selected = keys.every(k => selected.includes(k)) && selected.length === keys.length ? [] : keys.slice(); digits = null;
         }
         function toggleZone(key) {
             selected = selected.includes(key) ? selected.filter(item => item !== key) : selected.concat(key);
@@ -137,7 +140,7 @@ mgu.run({
         function drawCar(cv, height) {
             label(cv, '조명 영역', 34, 60, 25);
             label(cv, String(selected.length) + ' / 9 선택', 473, 60, 20, UI.dim, 'right');
-            const shift = Math.round(Math.max(0, height - HEIGHT) / 2);
+            const shift = -10;
             cv.roundRect(CAR.x, CAR.y + shift, CAR.w, CAR.h, 66, '#3b322c');
             cv.strokeRoundRect(CAR.x, CAR.y + shift, CAR.w, CAR.h, 66, 2, '#817266');
             cv.roundRect(CAR.x + 14, CAR.y + 14 + shift, CAR.w - 28, CAR.h - 28, 54, '#26211e');
@@ -166,6 +169,9 @@ mgu.run({
                 }
                 cv.target(x, y, w, h, () => toggleZone(key), key, 7);
             });
+            const keys=ZONES.map(z=>z[0]);
+            const groups=[keys,keys.filter(k=>k==='dash'||/Upper$/.test(k)),keys.filter(k=>/Lower$/.test(k))];
+            ['전체선택','상단선택','하단선택'].forEach((name,i)=>button(cv,'group-'+i,10+i*166,height-40,158,36,name,()=>selectGroup(groups[i]),selected.length===groups[i].length&&groups[i].every(k=>selected.includes(k))));
         }
         function drawZoneDot(cv, x, y, color, on) {
             if (on) {
@@ -233,10 +239,10 @@ mgu.run({
                 const gain = effect === 1 ? .4 + .6 * (Math.sin(Date.now() / 480) + 1) / 2 : 1;
                 cv.roundRect(550, 212, 620, 34, 8, hex(color.map(v => Math.round(v * gain))));
             }
-            const zone = selected[selected.length - 1];
+            const zones = selected.slice();
             const test = status && status.zoneTest;
             button(cv, 'effect-test', 550, 276, 620, 62, status && status.task === 'effect test' ? '조명 효과 시험 중' : '선택 영역 조명 효과 시험',
-                ready() && !status.task && zone ? () => command({ cmd: 'effectTest', zone: zone, effect: effectKeys[effect], rgb: color }) : null);
+                ready() && !status.task && zones.length ? () => command({ cmd: 'effectTest', zones: zones, effect: effectKeys[effect], rgb: color }) : null);
             if (test && test.effect) label(cv, '시험 결과   ' + test.ok + '/' + test.total + '   ' + test.ms + ' ms', 550, 377, 20);
         }
         function drawSpecial(cv) {
@@ -255,6 +261,10 @@ mgu.run({
             label(cv, laneText, 1018, 302, 20, UI.dim, 'right');
             toggle(cv, 'lca', 294, !!(lane && lane.enabled),
                 lane ? () => command({ cmd: 'lca', on: !status.lca.enabled }) : null);
+            const door=ready() && status.door;
+            label(cv, '문 열림 경고', 572, 392, 25);
+            label(cv,door && door.available ? '신호 수신' : '신호 대기',1018,391,20,UI.dim,'right');
+            toggle(cv,'door',383,!!(door&&door.enabled),door?()=>command({cmd:'door',on:!door.enabled}):null);
         }
         function toggle(cv, key, y, on, action) {
             cv.roundRect(1074, y - 20, 94, 40, 20, on ? UI.accent : UI.dark);
