@@ -5,7 +5,7 @@
       "id": "ker-ambient",
       "kind": "tool",
       "title": "Ambient light (ker7123)",
-      "version": "0.6.6",
+      "version": "0.7.0",
       "path": "native/ker-ambient",
       "mguHmi": [
         "ID7"

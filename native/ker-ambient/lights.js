@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MPL-2.0
+// ker-ambient: the one place that decides what each cabin light shows and sends it to the BDC.
+//
+// Every function (LCA, PDC, door, turn signal, effects) only says what it WANTS for a light ID
+// (want / clear). The user's own colour is the base under all of them. The pump sends one
+// command at a time (the TASU link is serial anyway), always for the most important light that
+// differs from what it last sent, and always with the newest wanted value: an old value is never
+// queued behind a slow reply. When a function lets go, the light goes back to the user's colour,
+// or to the car's own colour (off) when the user set none.
+'use strict';
+
+const OWNERS = ['lca', 'pdc', 'door', 'turn', 'effect'];          // highest priority first
+const RANK = { lca: 0, pdc: 1, door: 2, turn: 3, effect: 4, base: 5, off: 6 };
+const IDS = Array.from({ length: 18 }, (v, i) => i + 1);
+const GROUP0 = IDS.filter((id) => id !== 7 && id !== 18);          // ID 0 = all of these at once (car-checked)
+const BASE_REFRESH_MS = 180000;                                    // base is sent with a 254 s hold
+const SPECIAL_MARGIN_MS = 1200;                                    // refresh a short hold this long before it ends
+
+function same(a, b) { return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
+
+class Lights {
+    // io: { write(id, rgb, sec, on) -> Promise<{ok, text, ms}>, ready() -> bool, baseRefreshOk() -> bool, log(s), now() }
+    constructor(io, options) {
+        this.io = io;
+        this.opt = Object.assign({ group: false, offFirst: false }, options || {});
+        this.layers = {};                       // owner -> Map(id -> {rgb, hold})
+        OWNERS.forEach((o) => { this.layers[o] = new Map(); });
+        this.base = new Map();                  // id -> rgb (user colour applied in this session)
+        this.shown = new Map();                 // id -> {on, rgb, hold, at} as last sent successfully
+        this.failAt = new Map();                // id -> time of the last failed write (back off 3 s)
+        this.busy = false;
+        this.paused = false;
+        this.lastWriteEnd = 0;
+        this.lastRead = 0;
+        this.stats = { writes: 0, failed: 0, group: 0, lastMs: 0 };
+        this.waiters = [];
+    }
+    now() { return this.io.now ? this.io.now() : Date.now(); }
+
+    /* ------------------------------------------------ what the functions want */
+    want(owner, id, rgb, hold) {
+        const m = this.layers[owner];
+        const old = m.get(id);
+        if (!old || !same(old.rgb, rgb) || old.hold !== hold) m.set(id, { rgb: rgb.slice(), hold: hold });
+        this.kick();
+    }
+    clear(owner, id) {
+        const m = this.layers[owner];
+        if (id === undefined) { if (m.size) { m.clear(); this.kick(); } return; }
+        if (m.delete(id)) this.kick();
+    }
+    owner(id) { for (const o of OWNERS) if (this.layers[o].has(id)) return o; return null; }
+    setBase(id, rgb) { if (rgb) this.base.set(id, rgb.slice()); else this.base.delete(id); this.kick(); }
+    clearBase() { this.base.clear(); this.kick(); }
+
+    // what the light should show now: {on, rgb, hold, rank}
+    desired(id) {
+        for (const o of OWNERS) {
+            const v = this.layers[o].get(id);
+            if (v) return { on: true, rgb: v.rgb, hold: v.hold, rank: RANK[o], owner: o };
+        }
+        const b = this.base.get(id);
+        if (b) return { on: true, rgb: b, hold: 254, rank: RANK.base, owner: 'base' };
+        return { on: false, rgb: null, hold: 0, rank: RANK.off, owner: null };
+    }
+    // something else (a test) changed these lights: send their wanted state again
+    invalidate(ids) { (ids || IDS).forEach((id) => this.shown.set(id, { on: true, rgb: [-1, -1, -1], hold: 0, at: 0 })); this.kick(); }
+    // forget what was sent (e.g. after the car's own reset): only lights that something wants are sent again
+    forget() { this.shown.clear(); }
+
+    /* ------------------------------------------------ what needs sending */
+    need(id, now) {
+        const d = this.desired(id), s = this.shown.get(id);
+        const fail = this.failAt.get(id);
+        if (fail && now - fail < 3000) return null;
+        if (!d.on) return s && s.on ? d : null;                        // give the light back to the car
+        if (!s || !s.on || !same(s.rgb, d.rgb)) return d;
+        if (d.owner === 'base') return now - s.at >= BASE_REFRESH_MS && this.io.baseRefreshOk() ? d : null;
+        return now - s.at >= d.hold * 1000 - SPECIAL_MARGIN_MS ? d : null;
+    }
+    pending(now) {
+        const t = now === undefined ? this.now() : now;
+        const out = [];
+        IDS.forEach((id) => { const d = this.need(id, t); if (d) out.push({ id: id, d: d }); });
+        out.sort((a, b) => a.d.rank - b.d.rank || ((this.shown.get(a.id) || { at: 0 }).at - (this.shown.get(b.id) || { at: 0 }).at));
+        return out;
+    }
+    idle() { return !this.busy && this.pending().length === 0; }
+    // the LCA mirror read may go in when no light is waiting, else at most every 1.2 s between writes
+    readAllowed() {
+        if (this.paused) return false;
+        return this.idle() || this.now() - this.lastRead >= 1200;
+    }
+    markRead() { this.lastRead = this.now(); }
+
+    /* ------------------------------------------------ the pump */
+    kick() { if (!this.busy && !this.paused) setImmediate(() => this.pump()); }
+    pause() { this.paused = true; return this.drain(); }
+    resume() { this.paused = false; this.kick(); }
+    drain() { return this.busy ? new Promise((res) => this.waiters.push(res)) : Promise.resolve(); }
+
+    async pump() {
+        if (this.busy || this.paused || !this.io.ready()) return;
+        this.busy = true;
+        try {
+            for (;;) {
+                if (this.paused || !this.io.ready()) break;
+                const list = this.pending();
+                if (!list.length) break;
+                const first = list[0];
+                const group = this.groupWrite(list);
+                if (group) await this.send(0, group.d, group.ids);
+                else await this.send(first.id, first.d, [first.id]);
+            }
+        } catch (e) { this.io.log('lights pump: ' + (e && e.message || e)); }
+        finally {
+            this.busy = false;
+            this.lastWriteEnd = this.now();
+            const w = this.waiters; this.waiters = []; w.forEach((f) => f());
+        }
+    }
+    // ID 0 sets every light but the rear footwells at once. Only for the user's base colour, only
+    // when all of those lights want the same colour, and only when the setting is on (car test first).
+    groupWrite(list) {
+        if (!this.opt.group) return null;
+        const first = list[0];
+        if (first.d.owner !== 'base') return null;
+        const rgb = first.d.rgb;
+        const waiting = list.filter((x) => x.d.owner === 'base' && same(x.d.rgb, rgb) && GROUP0.indexOf(x.id) >= 0);
+        if (waiting.length < 3) return null;
+        if (!GROUP0.every((id) => { const d = this.desired(id); return d.owner === 'base' && same(d.rgb, rgb); })) return null;
+        return { d: first.d, ids: GROUP0.slice() };
+    }
+    async send(target, d, ids) {
+        const s = target ? this.shown.get(target) : null;
+        if (this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb)) {
+            await this.io.write(target, d.rgb, 0, false);
+        }
+        const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on);   // off: as car-tested (colour ignored)
+        const at = this.now();
+        this.stats.lastMs = r.ms || 0;
+        if (r.ok) {
+            this.stats.writes++;
+            if (target === 0) this.stats.group++;
+            ids.forEach((id) => {
+                this.failAt.delete(id);
+                if (d.on) this.shown.set(id, { on: true, rgb: d.rgb.slice(), hold: d.hold, at: at });
+                else this.shown.delete(id);
+            });
+        } else {
+            this.stats.failed++;
+            ids.forEach((id) => this.failAt.set(id, at));
+            this.io.log('light ' + target + ' ' + (d.on ? d.owner + ' ' + d.rgb.join(',') : 'off') + ': ' + r.text);
+        }
+        return r;
+    }
+    // resolves when these lights show what is wanted (or after timeoutMs): {ok, total}
+    settle(ids, timeoutMs) {
+        const t0 = this.now();
+        return new Promise((resolve) => {
+            const check = () => {
+                const now = this.now();
+                const left = ids.filter((id) => { const d = this.desired(id), s = this.shown.get(id); return d.on ? !(s && s.on && same(s.rgb, d.rgb)) : !!(s && s.on); });
+                if (!left.length || now - t0 >= timeoutMs) return resolve({ ok: ids.length - left.length, total: ids.length });
+                setTimeout(check, 100);
+            };
+            check();
+        });
+    }
+    status() {
+        const own = {};
+        OWNERS.forEach((o) => { if (this.layers[o].size) own[o] = Array.from(this.layers[o].keys()); });
+        return { pending: this.pending().length, busy: this.busy, paused: this.paused, owners: own, base: this.base.size,
+            group: this.opt.group, offFirst: this.opt.offFirst, writes: this.stats.writes, failed: this.stats.failed,
+            groupWrites: this.stats.group, lastMs: this.stats.lastMs };
+    }
+}
+
+module.exports = { Lights, IDS, GROUP0, OWNERS };

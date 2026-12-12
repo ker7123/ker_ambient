@@ -88,7 +88,22 @@ async function test() {
         assert.equal(status.zoneTest.ok, status.zoneTest.total);
     }
 
+    const last = (id) => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id + ' (ON|OFF) [0-9,]+', 'g')); return m ? m[m.length - 1] : ''; };
+    const color = (rgb) => rgb.join(',');
+
+    // newest colour wins: a second scene sent at once replaces the first without queuing it behind
     let start = logs.length;
+    const first = {}, second = {};
+    Object.keys(zones).forEach((zone) => { first[zone] = [1, 2, 3]; second[zone] = colors[zone]; });
+    send({ cmd: 'scene', colors: first });
+    await delay(150);
+    send({ cmd: 'scene', colors: second });
+    await until(() => Object.keys(zones).every((zone) => zones[zone].every((id) => last(id) === 'FAKE BDC ' + id + ' ON ' + color(second[zone]))), 'newest scene shown');
+    const writes = (logs.slice(start).join('').match(/FAKE BDC \d+ ON/g) || []).length;
+    assert(writes < 36, 'older scene was not dropped: ' + writes + ' writes');
+
+    // PDC: nearest corner red, then back to the user colour
+    start = logs.length;
     send({ cmd: 'pdc', on: true });
     send({ cmd: 'fakePdc', source: 'front', v: {
         gapBarrierSector1PDCFSLH: 253, gapBarrierSector2PDCFSLH: 253,
@@ -96,26 +111,53 @@ async function test() {
         gapBarrierSector1PDCFSRH: 25, gapBarrierSector2PDCFSRH: 253,
         gapBarrierSector3PDCFSRH: 253, gapBarrierSector4PDCFSRH: 253
     } });
-    await until(() => heard('PDC lamp 2 raw 25, applied', start), 'recorded-format PDC warning');
+    await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'PDC warning on the front right top light');
     send({ cmd: 'pdc', on: false });
-    await until(() => heard('PDC lamp 2 restored', start), 'PDC restore');
+    await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'PDC off restores the user colour');
 
+    // turn signal: 100% / 1%, never off, then the user colour again
+    start = logs.length;
+    send({ cmd: 'turn', on: true });
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
+    await until(() => heard('FAKE BDC 14 ON 254,90,0', start), 'turn 100%');
+    await until(() => heard('FAKE BDC 14 ON 3,1,0', start), 'turn 1%');
+    assert(!heard('FAKE BDC 14 OFF', start), 'turn signal must not switch the light off');
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
+    await until(() => last(14) === 'FAKE BDC 14 ON ' + color(colors.frontLeftUpper), 'turn end restores the user colour');
+
+    // blind spot: amber, red blink with the same-side indicator (low phase 1%), back to the user colour
     start = logs.length;
     send({ cmd: 'turn', on: false });
     send({ cmd: 'lca', on: true });
-    warn(2);
-    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'blind-spot amber regardless of reported stage');
+    warn(1);
+    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'blind-spot amber');
     start = logs.length;
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'RECHTS_EIN' } });
-    await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'same-side direction changes to red');
-    await until(() => heard('FAKE BDC 3 OFF 254,0,0', start), 'red pulse');
-    start = logs.length;
+    await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'same-side indicator: red');
+    await until(() => heard('FAKE BDC 3 ON 3,0,0', start), 'red blink low phase 1%');
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
-    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'direction cancels to amber');
     start = logs.length;
+    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'indicator off: amber again');
     warn(0);
-    await until(() => heard('FAKE BDC 3 ON ' + colors.frontRightUpper.join(','), start), 'warning clears to saved RGB');
-    console.log('PASS: nine zones, preset save/recall, timing, all three effects, PDC, and blind-spot/turn sequencing.');
+    await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'warning clears to the user colour');
+
+    // door: upper and lower red, then the user colour
+    start = logs.length;
+    send({ cmd: 'door', on: true });
+    send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 1 } });
+    await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 3,0,0', start)), 'open door lights red');
+    send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 0 } });
+    await until(() => last(1) === 'FAKE BDC 1 ON ' + color(colors.frontRightLower) && last(2) === 'FAKE BDC 2 ON ' + color(colors.frontRightUpper), 'door closed restores');
+
+    // "조명 원복": lights back to the car, feature switches kept
+    start = logs.length;
+    send({ cmd: 'stop' });
+    await until(() => heard('all lights back to normal', start) && !status.task, 'all off');
+    assert(heard('FAKE BDC 9 OFF', start), 'user colour released');
+    assert.equal(status.config.features.lca, true, 'stop must not switch LCA off');
+    assert.equal(status.config.features.door, true, 'stop must not switch door alert off');
+    assert.equal(status.turn.enabled, false);
+    console.log('PASS: nine zones, newest scene wins, presets, timing, effects, PDC, turn 100/1%, blind spot, door, stop keeps settings.');
 }
 
 test().catch(error => {

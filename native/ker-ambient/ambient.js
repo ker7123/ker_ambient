@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.6.3: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.7.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - 6-step RGB boundary test (128..255) allowing 0xFF per-channel verification.
@@ -26,8 +26,9 @@ const { ParkingLights } = require('./pdc');
 const { LaneChangeLights, FRONT_UPPER } = require('./lca');
 const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
+const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.6.6';
+const VERSION = '0.7.0';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -47,7 +48,6 @@ const CABIN = {
     rearRightUpper: [5, 6], rearRightLower: [4, 7]
 };
 const CABIN_KEYS = Object.keys(CABIN);
-const cabinOverrides = new Map();
 
 /* ------------------------------------------------------------------ log */
 function mkdirs(d) { try { fs.mkdirSync(d); } catch (e) { if (e.code === 'ENOENT') { mkdirs(path.dirname(d)); fs.mkdirSync(d); } else if (e.code !== 'EEXIST') throw e; } }
@@ -87,7 +87,7 @@ const config = {
     slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
     cabin: {},
     scenes: [null, null, null],
-    features: { pdc: false, lca: false, door: false }
+    features: { pdc: false, lca: false, door: false, group: false, offFirst: false }
 };
 function cabinColors(value) {
     const colors = {};
@@ -117,6 +117,8 @@ function loadConfig() {
                 config.features.pdc = raw.features.pdc === true;
                 config.features.lca = raw.features.lca === true;
                 config.features.door = raw.features.door === true;
+                config.features.group = raw.features.group === true;
+                config.features.offFirst = raw.features.offFirst === true;
             }
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
@@ -228,13 +230,15 @@ async function set(id, rgb, sec, on) {
         if (r2.ok || r2.nrc !== 0x31) { did = [0xE3, 0xD1]; result('using 2E E3 D1 (DA 5E: ' + r.text + ')'); return r2; }
     }
     if (r.ok && on !== false) answered.add(id);
+    if (task) touched.add(id);
     return r;
 }
 
 /* ------------------------------------------------------------------ tests & zone control */
 let task = null, now = '', stopFlag = false;
-let sceneResult = null, cabinRefresh = false;
+let sceneResult = null;
 const answered = new Set();
+const touched = new Set();   // lights a test changed: the light manager sends their wanted state again afterwards
 
 let lit = null;
 async function light(id, color, sec, alone) {
@@ -281,45 +285,26 @@ async function applyZone(zone, rawRgb, sec) {
     result(zone + ' [' + rgb.join(',') + ']: ' + ok + '/' + ids.length + ' OK' + (stopFlag ? ' (stopped)' : ''));
 }
 
+/* ------------------------------------------------------------------ the light manager (lights.js) */
+const lights = new Lights({
+    write: (id, rgb, sec, on) => set(id, rgb, sec, on).catch((e) => ({ ok: false, text: String(e && e.message || e), ms: 0 })),
+    ready: () => !!tasu && avail,
+    // the user's colour is kept up (254 s hold, sent again every 3 min) only while the engine runs
+    baseRefreshOk: () => engineRunning(),
+    log: log
+}, { group: config.features.group, offFirst: config.features.offFirst });
+
+// User colours: the base under every special function. Waits until the lights show them (for the centre app).
 async function applyCabin(colors) {
     const before = Object.assign({}, config.cabin);
     Object.assign(config.cabin, colors);
     if (!saveConfig()) { config.cabin = before; result('Cabin: config save failed'); return false; }
-    const groups = Object.keys(colors);
-    let total = 0, ok = 0;
-    for (const key of groups) {
-        for (const id of CABIN[key]) {
-            if (stopFlag) break;
-            total++;
-            const rgb = colors[key];
-            const old = cabinOverrides.get(id);
-            if (old && old.rgb.join(',') === rgb.join(',') && old.until > Date.now() + 30000 && !old.needsRestore) { ok++; continue; }
-            const entry = { rgb: rgb, until: Date.now() + 254000, refreshAt: Date.now() + 180000 };
-            cabinOverrides.set(id, entry);
-            if (turnOwns(id) || doorApplied.has(id)) { entry.needsRestore = true; ok++; continue; }
-            const reply = await set(id, rgb, 254, true);
-            log('Cabin ID ' + id + ' RGB ' + hexs(rgb) + ' hold 254s: ' + reply.text + ' ' + reply.ms + ' ms');
-            if (reply.ok) { ok++; answered.add(id); }
-            else { entry.needsRestore = true; entry.refreshAt = Date.now() + 3000; }
-        }
-    }
-    result('Cabin: ' + ok + '/' + total + ' OK' + (stopFlag ? ' (stopped)' : ''));
-    return !stopFlag && ok === total;
-}
-
-async function restoreCabinLamp(id) {
-    const prior = cabinOverrides.get(id);
-    if (turnOwns(id)) return true;
-    if (!stopFlag && prior) {
-        const reply = await set(id, prior.rgb, 254, true);
-        log('Cabin restore ID ' + id + ': ' + reply.text);
-        if (reply.ok && cabinOverrides.get(id) === prior) {
-            prior.until = Date.now() + 254000; prior.refreshAt = Date.now() + 180000; prior.needsRestore = false;
-        } else { prior.needsRestore = true; prior.refreshAt = Date.now() + 3000; }
-        return reply.ok;
-    }
-    const reply = await set(id, COLORS.red, 0, false);
-    return reply.ok;
+    const ids = [];
+    Object.keys(colors).forEach((key) => CABIN[key].forEach((id) => { lights.setBase(id, colors[key]); ids.push(id); }));
+    const t0 = Date.now();
+    const r = await lights.settle(ids, 20000);
+    result('Cabin: ' + r.ok + '/' + r.total + ' OK (' + (Date.now() - t0) + ' ms)');
+    return r.ok === r.total;
 }
 
 let lastZoneTest = null;
@@ -342,7 +327,6 @@ async function testCabinZone(zone, effect, color) {
             if (stopFlag) break;
             for (const id of ids) {
                 if (stopFlag) break;
-                if (turnOwns(id)) continue;
                 changed.add(id);
                 const reply = await set(id, frame, 30, true);
                 if (reply.ok) ok++;
@@ -354,10 +338,17 @@ async function testCabinZone(zone, effect, color) {
             (stopFlag ? ' (stopped)' : ''));
         for (let i = 0; i < 20 && !stopFlag; i++) await sleep(100);
     } finally {
-        for (const id of changed) {
-            if (!turnOwns(id)) await restoreCabinLamp(id).catch(e => log('zone test restore: ' + e.message));
-        }
+        lights.invalidate(Array.from(changed));
     }
+}
+
+let sceneSeq = 0;
+function applyScene(id, colors) {
+    const seq = ++sceneSeq;
+    stopFlag = false;
+    applyCabin(colors).catch((e) => { log('scene: ' + e.message); return false; }).then((ok) => {
+        if (seq === sceneSeq || id) { sceneResult = { id: id, ok: !!ok }; push(); }
+    });
 }
 
 function saveSlot(idx, rawRgb) {
@@ -451,16 +442,76 @@ async function fast(id, n) {
 
 async function allOff() {
     lit = null;
-    cabinOverrides.clear();
+    lights.clearBase();
+    ['lca', 'pdc', 'door', 'turn', 'effect'].forEach((o) => lights.clear(o));
     const ids = Array.from(answered);
     for (let i = 0; i < ids.length; i++) await set(ids[i], COLORS.red, 0, false).catch(() => {});
+    lights.forget();
+    touched.clear();   // already off: nothing to send again
 }
 
 function run(name, fn) {
     if (task) { result('busy with ' + task + ', press Stop first'); return; }
-    task = name; stopFlag = false; push();
-    pdc.pause().then(() => lca.pause()).then(fn).catch((e) => result(name + ' failed: ' + (e && e.message || e)))
-        .then(() => { task = null; now = ''; push(); });
+    task = name; stopFlag = false; touched.clear(); push();
+    lights.pause().then(fn).catch((e) => result(name + ' failed: ' + (e && e.message || e)))
+        .then(() => {
+            task = null; now = '';
+            if (touched.size) lights.invalidate(Array.from(touched));
+            touched.clear();
+            lights.resume(); push();
+        });
+}
+
+// Three questions the light design depends on, answered by watching the car (front right door top = ID 3,
+// driver door top = ID 14). Each step is shown on the centre screen and written to results.txt.
+async function decisionTests() {
+    const R = [254, 0, 0], B = [0, 0, 254], G = [0, 128, 0];
+    async function step(label, id, rgb, sec, on, waitMs) {
+        now = label; push();
+        const r = await set(id, rgb, sec, on);
+        result(label + ': ' + r.text + ' (' + r.ms + ' ms)');
+        for (let t = 0; t < waitMs && !stopFlag; t += 100) await sleep(100);
+        return r;
+    }
+    // A: does a new colour take while the light is on?
+    await step('A0 ID3 off', 3, R, 0, false, 500);
+    await step('A1 ID3 red', 3, R, 30, true, 3000);
+    if (!stopFlag) await step('A2 ID3 blue WITHOUT off (blue? red? stock?)', 3, B, 30, true, 4000);
+    if (!stopFlag) await step('A3 ID3 off', 3, B, 0, false, 300);
+    if (!stopFlag) await step('A4 ID3 green after off', 3, G, 30, true, 4000);
+    if (!stopFlag) await step('A5 ID3 off', 3, G, 0, false, 1500);
+    // B: ID 0 = every light but the rear footwells, in one command
+    if (!stopFlag) await step('B0 ID0 off', 0, R, 0, false, 500);
+    if (!stopFlag) await step('B1 ID0 blue (all at once?)', 0, B, 30, true, 4000);
+    if (!stopFlag) await step('B2 ID0 red WITHOUT off (all red?)', 0, R, 30, true, 4000);
+    if (!stopFlag) await step('B3 ID0 off', 0, R, 0, false, 300);
+    if (!stopFlag) await step('B4 ID0 green after off (all green?)', 0, G, 30, true, 4000);
+    if (!stopFlag) await step('B5 ID0 off', 0, G, 0, false, 1500);
+    // C: 100% / 1% amber blink on ID 14: does the stock colour show between blinks?
+    const late = [];
+    if (!stopFlag) {
+        now = 'C ID14 amber 100%/1% x10 (stock colour between?)'; push();
+        const t0 = Date.now();
+        for (let i = 0; i < 20 && !stopFlag; i++) {
+            const at = t0 + i * 320;
+            await sleep(Math.max(0, at - Date.now()));
+            await set(14, i % 2 ? [3, 1, 0] : [254, 90, 0], 2, true);
+            late.push(Date.now() - at);
+        }
+        result('C 100%/1%: each change done ' + Math.min.apply(null, late) + '-' + Math.max.apply(null, late) + ' ms after its time');
+        for (let t = 0; t < 1500 && !stopFlag; t += 100) await sleep(100);
+    }
+    // D: the same with off instead of 1%, to compare
+    if (!stopFlag) {
+        now = 'D ID14 amber on/OFF x5 (compare with C)'; push();
+        const t0 = Date.now();
+        for (let i = 0; i < 10 && !stopFlag; i++) {
+            await sleep(Math.max(0, t0 + i * 320 - Date.now()));
+            await set(14, [254, 90, 0], i % 2 ? 0 : 2, !(i % 2));
+        }
+    }
+    await set(14, R, 0, false).catch(() => {});
+    result('decision tests ' + (stopFlag ? 'stopped' : 'done') + ': tell what A2, B1, B2, B4 and C looked like');
 }
 
 async function probe() {
@@ -471,24 +522,14 @@ async function probe() {
 }
 
 /* ------------------------------------------------------------------ turn signal */
+// The front door top line blinks amber 100% / 1% with the car's 640 ms turn signal. 1% (not off) is meant to keep
+// the light from going back to the car's own colour between blinks (still to be confirmed on the car).
 const TURN_IDS = { right: [FRONT_UPPER.right], left: [FRONT_UPPER.left], both: [FRONT_UPPER.right, FRONT_UPPER.left] };
 const AMBER = [254, 90, 0];
-const TURN_SAMPLE_MS = 320;
 const TURN_FILE = path.join(STATE, 'turn');
 let turnEnabled = true;
 try { turnEnabled = fs.readFileSync(TURN_FILE, 'utf8').trim() !== '0'; } catch (e) {}
-let turnDir = null, turnAnchor = 0, turnGen = 0, turnLit = [];
-function turnOwns(id) {
-    return turnDir !== null && TURN_IDS[turnDir].indexOf(id) !== -1;
-}
-function laneOwns(id) {
-    return lca.owns(id, !task && !stopFlag);
-}
-async function releaseTurn(id, gen) {
-    if (laneOwns(id)) return;
-    if (gen !== turnGen || turnOwns(id) || laneOwns(id)) return;
-    await restoreCabinLamp(id);
-}
+let turnDir = null, turnAnchor = 0, turnTimer = null;
 function setTurnEnabled(on) {
     turnEnabled = !!on;
     try { fs.writeFileSync(TURN_FILE, turnEnabled ? '1\n' : '0\n'); } catch (e) {}
@@ -501,73 +542,53 @@ function onIndicators(v) {
     const d = String(v.statusIndicateDirection || ''), st = String(v.statusIndicateDirectionStop || '');
     const dir = /RECHTS_EIN/.test(d) ? 'right' : /LINKS_EIN/.test(d) ? 'left' : /BEIDE_BLINKER_EIN/.test(d) ? 'both' : null;
     lca.setIndicator(dir);
-    if (!dir) {
-        if (turnDir) { log('turn signal off'); turnStop(); }
-        return;
-    }
+    if (!dir) { if (turnDir) { log('turn signal off'); turnStop(); } return; }
     if (!turnEnabled || !tasu) return;
     if (dir !== turnDir) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
-    else if (/NEUEN_BLINKTAKT|SYNCHRONISATION/.test(st)) turnAnchor = Date.now();
+    else if (/NEUEN_BLINKTAKT|SYNCHRONISATION/.test(st)) { turnAnchor = Date.now(); turnPhase(); }
+}
+// one phase: say what the lights want now, then wake at the next phase edge
+function turnPhase() {
+    if (turnTimer) { clearTimeout(turnTimer); turnTimer = null; }
+    if (!turnDir) return;
+    const elapsed = Math.max(0, Date.now() - turnAnchor);
+    const rgb = dim(AMBER, turnLevel(elapsed));
+    TURN_IDS[turnDir].forEach((id) => lights.want('turn', id, rgb, 2));
+    turnTimer = setTimeout(turnPhase, Math.max(10, 320 - elapsed % 320));
 }
 function turnStart(dir) {
-    const gen = ++turnGen;
-    const old = turnDir ? TURN_IDS[turnDir].filter((id) => TURN_IDS[dir].indexOf(id) < 0) : [];
-    const newlyOwned = TURN_IDS[dir].filter((id) => !turnOwns(id));
-    turnLit = turnLit.filter((id) => old.indexOf(id) < 0);
+    if (turnDir) TURN_IDS[turnDir].filter((id) => TURN_IDS[dir].indexOf(id) < 0).forEach((id) => lights.clear('turn', id));
     turnDir = dir; turnAnchor = Date.now(); push();
-    (async () => {
-        for (const id of old) {
-            if (gen !== turnGen) return;
-            await releaseTurn(id, gen).catch(() => {});
-        }
-        for (const id of newlyOwned) { if (gen !== turnGen) return; }
-        const shown = new Map();
-        while (gen === turnGen && !stopFlag) {
-            const level = turnLevel(Date.now() - turnAnchor);
-            for (const id of TURN_IDS[dir]) {
-                if (gen !== turnGen || stopFlag) break;
-                if (laneOwns(id)) { shown.delete(id); continue; }
-                if (shown.get(id) === level) continue;
-                // Never queue obsolete animation levels behind a slow reply.
-                if (turnLevel(Date.now() - turnAnchor) !== level) break;
-                const rgb = AMBER.map(v => Math.round(v * level / 100));
-                const r = await set(id, rgb, 2, true).catch(e => ({ ok: false, text: String(e.message || e) }));
-                if (r.ok) shown.set(id, level);
-                if (level && r.ok && turnLit.indexOf(id) < 0) turnLit.push(id);
-                if (!r.ok) log('turn ' + id + ' ' + level + '%: ' + r.text);
-            }
-            const elapsed = Math.max(0, Date.now() - turnAnchor);
-            await sleep(Math.max(10, TURN_SAMPLE_MS - elapsed % TURN_SAMPLE_MS));
-        }
-    })().catch((e) => log('turn: ' + (e && e.message || e)));
+    turnPhase();
 }
 function turnStop() {
-    const gen = ++turnGen;
-    const litIds = turnDir ? TURN_IDS[turnDir].slice() : turnLit;
-    turnLit = []; turnDir = null; push();
-    litIds.forEach((id) => releaseTurn(id, gen).catch(() => {}));
+    if (turnTimer) { clearTimeout(turnTimer); turnTimer = null; }
+    turnDir = null; push();
+    lights.clear('turn');
 }
 
+/* ------------------------------------------------------------------ PDC, LCA, doors: they only say what they want */
+const specialsBlocked = () => !tasu || !avail || !!task || stopFlag;
 const pdc = new ParkingLights({
     log: log,
-    blocked: () => !tasu || !avail || !!task || !!turnDir || stopFlag || lca.busy() || doorBusy,
+    blocked: specialsBlocked,
     write: async (id, rgb, seconds, stillWanted) => {
         if (!stillWanted()) return false;
-        const reply = await set(id, rgb, seconds, true);
-        return reply.ok;
+        lights.want('pdc', id, rgb, Math.max(2, seconds));
+        return true;
     },
-    restore: async id => { if (laneOwns(id) || turnOwns(id)) return true; return restoreCabinLamp(id); }
+    restore: async id => { lights.clear('pdc', id); return true; }
 });
 const lca = new LaneChangeLights({
     log: log,
-    blocked: () => !tasu || !avail || !!task || stopFlag || !!pdc.inFlight || doorBusy,
+    blocked: specialsBlocked,
     write: async (id, rgb, seconds, stillWanted) => {
-        if (!stillWanted()) return;
-        const reply = await set(id, seconds > 0 ? rgb : dim(rgb, 1), Math.max(2, seconds), true);
-        if (reply.ok && seconds) log('LCA lamp ' + id + ' ' + hexs(rgb));
-        return reply.ok;
+        if (!stillWanted()) return false;
+        if (seconds) log('LCA lamp ' + id + ' ' + hexs(rgb));
+        lights.want('lca', id, seconds > 0 ? rgb : dim(rgb, 1), 2);    // blink low phase: 1%, never off
+        return true;
     },
-    restore: restoreCabinLamp
+    restore: async id => { lights.clear('lca', id); return true; }
 });
 // Only read the mirror state while a fresh engine-running sample is present.
 let engineRpmAt = null, engineRpm = 0;
@@ -579,45 +600,38 @@ function engineSample(value) {
 function engineRunning() {
     return engineRpmAt !== null && engineRpm > 0 && Date.now() - engineRpmAt < 2500;
 }
+// D347 reads share the serial link with the light writes: they go in when no light waits, else at most every 1.2 s.
 const lcaReader = new BdcLcaReader({
     now: Date.now,
     wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && engineRunning(),
-    canRead: () => !task && !pdc.inFlight && !lca.inFlight && !cabinRefresh && !doorBusy,
-    read: guard => tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, guard),
+    canRead: () => !task && lights.readAllowed(),
+    read: () => { lights.markRead(); return tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, () => !task && !stopFlag); },
     publish: sides => lca.receiveSides(sides, 'BDC D347'),
     clear: () => lca.availability(false),
     log: log
 });
 // Door alerts are supplemental and opt-in. Never issue a vehicle locking command.
-const doorIds = {frontLeft:[13,14,11,12],frontRight:[2,3,1,8],rearLeft:[16,17,15,18],rearRight:[5,6,4,7]};
-let doorOpen = {}, doorAvailable = false, doorBusy = false, doorAnchor = 0;
-const doorApplied = new Map();
+// An open door's upper and lower lights fade red 1..100% in steps (one level every 1.6 s), never off while open.
+const doorIds = { frontLeft: [13, 14, 11, 12], frontRight: [2, 3, 1, 8], rearLeft: [16, 17, 15, 18], rearRight: [5, 6, 4, 7] };
+const DOOR_LEVELS = [1, 25, 60, 100, 60, 25];
+let doorOpen = {}, doorAvailable = false, doorAnchor = 0;
+const doorShown = new Set();
 function receiveDoors(raw) {
     const sample = doorSample(raw);
     if (!sample) return;
-    const wasOpen = Object.values(doorOpen).some(Boolean);
+    const wasOpen = Object.keys(doorOpen).some((k) => doorOpen[k]);
     Object.assign(doorOpen, sample); doorAvailable = true;
-    if (!wasOpen && Object.values(doorOpen).some(Boolean)) doorAnchor = Date.now();
+    if (!wasOpen && Object.keys(doorOpen).some((k) => doorOpen[k])) doorAnchor = Date.now();
     log('Doors ' + JSON.stringify(doorOpen)); push();
+    doorTick();
 }
-async function doorTick() {
-    if (!tasu || !avail || task || stopFlag || turnDir || lca.busy() || pdc.inFlight || pdc.applied.size || cabinRefresh || lcaReader.pending || doorBusy) return;
+function doorTick() {
     const wanted = new Set();
-    if (config.features.door && doorAvailable) Object.keys(doorIds).forEach(key => { if (doorOpen[key]) doorIds[key].forEach(id => wanted.add(id)); });
-    const release = Array.from(doorApplied.keys()).find(id => !wanted.has(id));
-    const levels = [1, 25, 60, 100, 60, 25];
-    const level = levels[Math.floor(Math.max(0, Date.now()-doorAnchor)/1600)%levels.length];
-    const change = Array.from(wanted).find(id => !doorApplied.has(id) || doorApplied.get(id).level !== level || Date.now()-doorApplied.get(id).at > 4000);
-    if (release === undefined && change === undefined) return;
-    doorBusy = true;
-    try {
-        if (release !== undefined) { if (await restoreCabinLamp(release)) doorApplied.delete(release); }
-        else {
-            const r = await set(change, dim([254,0,0],level), 6, true);
-            if (r.ok) doorApplied.set(change,{level:level,at:Date.now()});
-        }
-    } catch(e) { log('Door lamp: ' + e.message); }
-    finally { doorBusy = false; }
+    if (config.features.door && doorAvailable && !stopFlag) Object.keys(doorIds).forEach(key => { if (doorOpen[key]) doorIds[key].forEach(id => wanted.add(id)); });
+    Array.from(doorShown).forEach((id) => { if (!wanted.has(id)) { lights.clear('door', id); doorShown.delete(id); } });
+    if (!wanted.size) return;
+    const level = DOOR_LEVELS[Math.floor(Math.max(0, Date.now() - doorAnchor) / 1600) % DOOR_LEVELS.length];
+    wanted.forEach((id) => { lights.want('door', id, dim([254, 0, 0], level), 6); doorShown.add(id); });
 }
 function setFeature(name, on) {
     const previous = config.features[name];
@@ -625,37 +639,22 @@ function setFeature(name, on) {
     if (!saveConfig()) {
         config.features[name] = previous;
         // OFF must still stop the live function if the disk is unavailable.
-        if (!on && name !== 'door') (name === 'pdc' ? pdc : lca).enable(false);
+        if (!on && (name === 'pdc' || name === 'lca')) (name === 'pdc' ? pdc : lca).enable(false);
         if (!on && name === 'door') config.features.door = false;
         result(name + ' setting save failed');
-        return;
     }
-    if (name !== 'door') (name === 'pdc' ? pdc : lca).enable(on);
-    else doorTick();
+    if (name === 'pdc' || name === 'lca') (name === 'pdc' ? pdc : lca).enable(config.features[name]);
+    if (name === 'door') doorTick();
     if (name === 'lca') lcaReader.tick();
-    log(name + ' setting ' + (on ? 'on' : 'off'));
+    if (name === 'group' || name === 'offFirst') lights.opt[name] = config.features[name];
+    log(name + ' setting ' + (config.features[name] ? 'on' : 'off'));
     push();
 }
 pdc.enable(config.features.pdc);
 lca.enable(config.features.lca);
 setInterval(() => { lca.tick(); pdc.tick(); doorTick(); lcaReader.tick(); }, 150);
-// Refresh only successful, explicitly applied session colors, well before the 254 s expiry.
-// No high-frequency retries: a refused refresh drops the override instead of flooding the BDC.
-setInterval(async () => {
-    if (!tasu || !avail || !engineRunning() || task || stopFlag || turnDir || pdc.inFlight || lca.inFlight || cabinRefresh || lcaReader.pending || doorBusy) return;
-    const item = Array.from(cabinOverrides.entries()).find(([id, v]) => !laneOwns(id) && !pdc.applied.has(id) && !doorApplied.has(id) && v.refreshAt <= Date.now());
-    if (!item) return;
-    const id = item[0], entry = item[1];
-    cabinRefresh = true;
-    try {
-        const reply = await set(id, entry.rgb, 254, true);
-        if (cabinOverrides.get(id) !== entry) return;
-        if (reply.ok) { entry.until = Date.now() + 254000; entry.refreshAt = Date.now() + 180000; entry.needsRestore = false; }
-        else { entry.needsRestore = true; entry.refreshAt = Date.now() + 10000; }
-        log('Cabin refresh ID ' + id + ': ' + reply.text + ' ' + reply.ms + ' ms');
-    } catch (e) { if (cabinOverrides.get(id) === entry) { entry.needsRestore = true; entry.refreshAt = Date.now() + 10000; } log('Cabin refresh failed: ' + e.message); }
-    finally { cabinRefresh = false; }
-}, 2000);
+// the user's colours are refreshed by the light manager (lights.js) before their 254 s hold ends
+setInterval(() => lights.kick(), 1000);
 
 /* ------------------------------------------------------------------ control socket */
 const clients = new Set();
@@ -668,6 +667,7 @@ function status() {
         pdc: pdc.status(),
         lca: Object.assign({}, lca.status(), { diagnostic: lcaReader.status(), engineRunning: engineRunning() }),
         door: { enabled:config.features.door, available:doorAvailable, open:doorOpen },
+        lights: lights.status(),
         zoneTest: lastZoneTest,
         sceneResult: sceneResult,
         config: {
@@ -689,12 +689,9 @@ function command(m) {
     else if (m.cmd === 'scene') {
         const colors = cabinColors(m.colors);
         if (Object.keys(colors).length) {
+            // Not a task: the light manager takes the newest colours at once, even while older ones are still going out.
             if (task) { sceneResult = { id: m.id || null, ok: false }; push(); }
-            else run('cabin', async () => {
-                let ok = false;
-                try { ok = await applyCabin(colors); }
-                finally { sceneResult = { id: m.id || null, ok: !!ok }; }
-            });
+            else applyScene(m.id || null, colors);
         }
     } else if ((m.cmd === 'sceneSave' || m.cmd === 'sceneLoad' || m.cmd === 'sceneDelete') &&
         Number.isInteger(m.idx) && m.idx >= 0 && m.idx < config.scenes.length) {
@@ -706,8 +703,8 @@ function command(m) {
             const saved = saveConfig();
             if (!saved) config.scenes[m.idx] = previous;
             result('Scene ' + (m.idx + 1) + (deleting ? (saved ? ' deleted' : ' delete failed') : (saved ? ' saved' : ' save failed')));
-        } else if (config.scenes[m.idx]) {
-            run('cabin', () => applyCabin(config.scenes[m.idx]));
+        } else if (config.scenes[m.idx] && !task) {
+            applyScene(null, config.scenes[m.idx]);
         }
     }
     else if (m.cmd === 'sweep') run('sweep', () => sweep(Math.max(0, m.from | 0), Math.min(31, m.to == null ? 31 : m.to | 0), Math.max(1, Math.min(10, m.sec || 3)), m.color));
@@ -730,14 +727,12 @@ function command(m) {
     else if (m.cmd === 'fakeLca' && process.env.KER_AMBIENT_FAKE) lca.receive(m.v);
     else if (m.cmd === 'fakeLcaAvailability' && process.env.KER_AMBIENT_FAKE) lca.availability(!!m.on);
     else if (m.cmd === 'fakeIndicators' && process.env.KER_AMBIENT_FAKE) onIndicators(m.v);
+    else if ((m.cmd === 'group' || m.cmd === 'offFirst') && typeof m.on === 'boolean') setFeature(m.cmd, m.on);
+    else if (m.cmd === 'decide') run('decision tests', decisionTests);
     else if (m.cmd === 'stop') {
+        // "조명 원복": every light back to the car's own colour now. The feature switches stay as they are
+        // (before 0.7.0 this also switched turn/PDC/LCA/door off for good).
         stopFlag = true;
-        setTurnEnabled(false);
-        cabinOverrides.clear();
-        setFeature('pdc', false);
-        setFeature('lca', false);
-        setFeature('door', false);
-        doorApplied.clear();
         const wait = () => (task ? sleep(100).then(wait) : Promise.resolve());
         wait().then(() => run('all off', () => allOff().then(() => result('all lights back to normal'))));
     }
@@ -779,7 +774,7 @@ connect().then(() => {
         { id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } },
         { id: 'de.bmw.infotainment.vehicle.CDS', tag: 'LCA engine', generateFirst: true,
             available: on => { if (!on) engineSample(null); },
-            pollMs: 1000, wanted: () => lca.enabled || cabinOverrides.size > 0,
+            pollMs: 1000, wanted: () => lca.enabled || lights.base.size > 0,
             names: { statusEngineSpeed2: engineSample } },
         { id: 'de.bmw.dass.ParkDistanceInformation', tag: 'PDC', generateFirst: true, names: {
             FrontDistanceNotificationPDC2: v => pdc.receive('front', v),
@@ -804,8 +799,9 @@ process.on('SIGTERM', () => {
     pdc.enable(false);
     lca.enable(false);
     lcaReader.tick();
-    ++turnGen; turnDir = null;
+    if (turnTimer) clearTimeout(turnTimer);
+    turnDir = null;
     log('stopping');
-    pdc.pause().then(() => lca.pause()).then(allOff).catch(() => {}).then(() => process.exit(0));
+    lights.pause().then(allOff).catch(() => {}).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);
 });

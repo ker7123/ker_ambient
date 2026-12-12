@@ -60,3 +60,15 @@ Persistent PDC/LCA switches, read-only BDC D347 with engine-running gate, explic
 ## 0.6.5 / Center 0.3.5 (vehicle validation build)
 
 Binary 640 ms indicator profile with 1% RGB floor, no OFF between edges. LCA flash also uses 1% RGB floor. Session colors retained for restoration; duplicate successful RGB values and unchanged status packets suppressed. Multi-zone effects and group selection. PDC uppermost mapping and FASuS active gate (160/162 observed in G02 logs; not a documented enum); native status qualifier logged for comparison. Opt-in four-door red breathing trial, roughly 9.6 s cycle, read-only door notifier. Actual brightness, physical timing, active qualifier, persistence and load require parked verification. No group-write protocol confirmed; requests remain serialized. Stock safety functions unchanged.
+
+## 0.7.0 (2026-12-12) — one light manager
+
+- `lights.js`: every function only says what it wants per light; one pump sends one BDC command at a time, always the most important light first (LCA > PDC > door > turn > effect > user colour > give back to the car) and always the newest value. Old values are never queued behind slow replies. When a function lets go, the light returns to the user colour (or to the car's own colour if the user set none).
+- User colours (scenes, presets) are no longer a blocking task: a new colour replaces one still going out.
+- PDC, LCA, door and turn signal no longer block each other (before: e.g. PDC could not even restore while the turn signal ran).
+- LCA mirror reads (D347) go in when no light waits, else at most every 1.2 s (before: every 300 ms, also during the turn signal).
+- Turn signal: phase timer says 100% / 1% amber; no separate send loop.
+- "조명 원복" (stop) now only gives every light back to the car. It no longer switches turn/PDC/LCA/door off for good.
+- New `decide` command: car tests A (new colour while on), B (ID 0 all at once), C (100%/1% blink), D (on/off blink). Results in results.txt.
+- Options, off by default until the car tests answer them: `group` (ID 0 for the user colour when all lights share it: 3 commands instead of 18), `offFirst` (off before each colour change, the 0.1.5 rule).
+- Not verified on the car.
