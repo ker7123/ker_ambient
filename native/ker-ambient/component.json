@@ -1,7 +1,7 @@
 {
   "id": "ker-ambient",
   "kind": "tool",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "title": "Ambient light (ker7123)",
   "description": "G02 ambient lighting service: one light manager (priority LCA > PDC > door > turn > user colour, newest value wins), turn 100%/1% blink, PDC/LCA/door alerts, car decision tests. Stock safety functions unchanged; physical behavior requires vehicle verification.",
   "mguHmi": [

@@ -1,5 +1,5 @@
 [Unit]
-Description=ker-ambient 0.7.0: ambient light manager (user colours, turn, PDC, blind spot, door) for ker7123's G02
+Description=ker-ambient 0.7.1: ambient light manager (user colours, turn, PDC, blind spot, door) for ker7123's G02
 RequiresMountsFor=/var/opt
 After=vsomeipd.service local-fs.target
 

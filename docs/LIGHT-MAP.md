@@ -43,3 +43,7 @@ Groups for the app:
 - Palette video, front passenger door with the door lines and footwell (2026-12-10 01:00): red OK; green 255 = dark (only the top line showed it); green 128 OK;
   60,255,60 -> purple; lime 128,255,0 -> red; yellow 255,255,0 -> red; cyan 0,255,255 -> blue; blue OK; purple OK; orange 255,90,0 OK; white 255,255,255 -> purple.
   So on these modules a green value of 255 is lost (as if 0), green 128 works; red and blue take 255. Rule for the app: keep green at or below 128 until the limit is measured.
+
+## Colour limit (user check, 2026-12-12)
+- Green 255 is lost, but **254 works** (the earlier "green ≤ 128" rule is replaced). Rule for the app: every channel 0..254.
+  From ker-ambient 0.7.1 `set()` caps R, G and B at 254 for every command (user colours, presets, effects, turn, PDC, LCA, door, tests).

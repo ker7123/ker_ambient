@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.7.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.7.1: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
-//   - 6-step RGB boundary test (128..255) allowing 0xFF per-channel verification.
+//   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON):
 //   app -> service {"cmd":"status"}
 //                | {"cmd":"light", id, color, sec, alone}
-//                | {"cmd":"rgb", id, rgb:[r,g,b], sec, alone}   (0..255 allowed for boundary test)
+//                | {"cmd":"rgb", id, rgb:[r,g,b], sec, alone}   (capped at 254 per channel)
 //                | {"cmd":"zone", zone:"upper"|"lower", rgb:[r,g,b], sec} (clamped 0..254)
 //                | {"cmd":"slotSave", idx:0..2, rgb:[r,g,b]}    (clamped 0..254)
 //                | {"cmd":"scene", colors:{"dash":[r,g,b], ...}}
@@ -28,7 +28,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -214,12 +214,14 @@ async function extended() {
 }
 
 const COLORS = { red: [254, 0, 0], green: [0, 254, 0], blue: [0, 0, 254], white: [144, 224, 144], orange: [254, 90, 0] };
-const PALETTE = [['1 red', [255, 0, 0]], ['2 green', [0, 255, 0]], ['3 green 128', [0, 128, 0]], ['4 green+white', [60, 255, 60]],
-    ['5 lime', [128, 255, 0]], ['6 yellow', [255, 255, 0]], ['7 cyan', [0, 255, 255]], ['8 blue', [0, 0, 255]],
-    ['9 purple', [160, 0, 255]], ['10 orange', [255, 90, 0]], ['11 white', [255, 255, 255]]];
+const PALETTE = [['1 red', [254, 0, 0]], ['2 green', [0, 254, 0]], ['3 green 128', [0, 128, 0]], ['4 green+white', [60, 254, 60]],
+    ['5 lime', [128, 254, 0]], ['6 yellow', [254, 254, 0]], ['7 cyan', [0, 254, 254]], ['8 blue', [0, 0, 254]],
+    ['9 purple', [160, 0, 254]], ['10 orange', [254, 90, 0]], ['11 white', [254, 254, 254]]];
 let did = [0xDA, 0x5E];
 async function set(id, rgb, sec, on) {
-    const d = did.concat([id & 31, on === false ? 0 : 1, 100, rgb[0] & 255, rgb[1] & 255, rgb[2] & 255, Math.max(0, Math.min(254, sec | 0))]);
+    // every channel 0..254: 255 is lost on the car (green 255 showed as 0, 254 works - checked 2026-12)
+    const ch = (v) => Math.max(0, Math.min(254, v | 0));
+    const d = did.concat([id & 31, on === false ? 0 : 1, 100, ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), Math.max(0, Math.min(254, sec | 0))]);
     let r = await req(0x2E, d);
     if (!r.ok && (r.nrc === 0x7E || r.nrc === 0x7F || r.nrc === 0x22) && session !== 'extended') {
         if (await extended()) r = await req(0x2E, d);
@@ -252,9 +254,9 @@ async function light(id, color, sec, alone) {
     result('ID ' + id + ' ' + color + ' ' + (sec || 5) + ' s: ' + r.text + ' (' + r.ms + ' ms)');
 }
 
-// Raw RGB light (0..255 allowed for 6-step boundary test); always off before on.
+// Raw RGB light (sent as 0..254: set() caps every channel); always off before on.
 async function lightRgb(id, rawRgb, sec, alone) {
-    const rgb = cleanRgb(rawRgb, 255);
+    const rgb = cleanRgb(rawRgb, 254);
     const hold = Math.max(1, Math.min(254, sec || 10));
     if (alone && lit !== null && lit !== id) await set(lit, rgb, 0, false);
     lit = alone ? id : null;

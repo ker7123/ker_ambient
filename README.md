@@ -72,3 +72,6 @@ Binary 640 ms indicator profile with 1% RGB floor, no OFF between edges. LCA fla
 - New `decide` command: car tests A (new colour while on), B (ID 0 all at once), C (100%/1% blink), D (on/off blink). Results in results.txt.
 - Options, off by default until the car tests answer them: `group` (ID 0 for the user colour when all lights share it: 3 commands instead of 18), `offFirst` (off before each colour change, the 0.1.5 rule).
 - Not verified on the car.
+
+## 0.7.1 (2026-12-12)
+- Every RGB channel is capped at 254 in the one place every command goes through (`set()`): 255 is lost on the car, 254 works. Palette and raw-RGB tests no longer send 255. Legacy "Ambient test" app values of 255 are sent as 254.
