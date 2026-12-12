@@ -105,6 +105,14 @@ async function test() {
     // PDC: nearest corner red, then back to the user colour
     start = logs.length;
     send({ cmd: 'pdc', on: true });
+    // 0.7.3: no PDC colour with the engine off or in P
+    const pdcFront = { cmd: 'fakePdc', source: 'front', v: {
+        gapBarrierSector1PDCFSLH: 253, gapBarrierSector2PDCFSLH: 253, gapBarrierSector3PDCFSLH: 253, gapBarrierSector4PDCFSLH: 253,
+        gapBarrierSector1PDCFSRH: 25, gapBarrierSector2PDCFSRH: 253, gapBarrierSector3PDCFSRH: 253, gapBarrierSector4PDCFSRH: 253 } };
+    send({ cmd: 'fakeGear', pos: 'P' }); send({ cmd: 'fakeEngine', on: true });
+    send(pdcFront); await delay(1200);
+    assert(!heard('FAKE BDC 3 ON 254,0,0', start), 'PDC must stay dark in P');
+    send({ cmd: 'fakeGear', pos: 'R' });
     send({ cmd: 'fakePdc', source: 'front', v: {
         gapBarrierSector1PDCFSLH: 253, gapBarrierSector2PDCFSLH: 253,
         gapBarrierSector3PDCFSLH: 253, gapBarrierSector4PDCFSLH: 253,
@@ -115,14 +123,24 @@ async function test() {
     send({ cmd: 'pdc', on: false });
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'PDC off restores the user colour');
 
-    // turn signal: 100% / 1%, never off, then the user colour again
+    // turn signal (0.7.3 default 'off'): amber / off, colour changes go off first, then the user colour again
     start = logs.length;
     send({ cmd: 'turn', on: true });
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
-    await until(() => heard('FAKE BDC 14 ON 254,90,0', start), 'turn 100%');
-    await until(() => heard('FAKE BDC 14 ON 3,1,0', start), 'turn 1%');
-    assert(!heard('FAKE BDC 14 OFF', start), 'turn signal must not switch the light off');
+    await until(() => heard('FAKE BDC 14 ON 254,90,0', start), 'turn on');
+    const onAt = logs.length;
+    await until(() => heard('FAKE BDC 14 OFF', onAt), 'turn dark half = off');
+    await until(() => heard('FAKE BDC 14 ON 254,90,0', onAt + 1), 'turn on again');
+    assert(!heard('FAKE BDC 14 ON 3,1,0', start), 'no 1% in off mode');
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
+    await until(() => last(14) === 'FAKE BDC 14 ON ' + color(colors.frontLeftUpper), 'turn end restores the user colour');
+    // 'dim' mode: off, then 1%
+    start = logs.length;
+    send({ cmd: 'blinkMode', mode: 'dim' });
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
+    await until(() => heard('FAKE BDC 14 ON 3,1,0', start), 'dim mode 1%');
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
+    send({ cmd: 'blinkMode', mode: 'off' });
     await until(() => last(14) === 'FAKE BDC 14 ON ' + color(colors.frontLeftUpper), 'turn end restores the user colour');
 
     // blind spot: amber, red blink with the same-side indicator (low phase 1%), back to the user colour
@@ -134,7 +152,7 @@ async function test() {
     start = logs.length;
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'RECHTS_EIN' } });
     await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'same-side indicator: red');
-    await until(() => heard('FAKE BDC 3 ON 3,0,0', start), 'red blink low phase 1%');
+    await until(() => heard('FAKE BDC 3 OFF', start), 'red blink dark half off');
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
     start = logs.length;
     await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'indicator off: amber again');
@@ -157,7 +175,7 @@ async function test() {
     assert.equal(status.config.features.lca, true, 'stop must not switch LCA off');
     assert.equal(status.config.features.door, true, 'stop must not switch door alert off');
     assert.equal(status.turn.enabled, false);
-    console.log('PASS: nine zones, newest scene wins, presets, timing, effects, PDC, turn 100/1%, blind spot, door, stop keeps settings.');
+    console.log('PASS: nine zones, newest scene wins, presets, timing, effects, PDC (not in P), turn on/off and off+1%, blind spot, door, stop keeps settings.');
 }
 
 test().catch(error => {

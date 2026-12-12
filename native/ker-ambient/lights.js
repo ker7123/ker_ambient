@@ -9,8 +9,9 @@
 // or to the car's own colour (off) when the user set none.
 'use strict';
 
-const OWNERS = ['lca', 'pdc', 'door', 'turn', 'effect'];          // highest priority first
-const RANK = { lca: 0, pdc: 1, door: 2, turn: 3, effect: 4, base: 5, off: 6 };
+// 0.7.3: blind spot > open door > turn signal > PDC (was blind spot > PDC > door > turn)
+const OWNERS = ['lca', 'door', 'turn', 'pdc', 'effect'];          // highest priority first
+const RANK = { lca: 0, door: 1, turn: 2, pdc: 3, effect: 4, base: 5, off: 6 };
 const IDS = Array.from({ length: 18 }, (v, i) => i + 1);
 const GROUP0 = IDS.filter((id) => id !== 7 && id !== 18);          // ID 0 = all of these at once (car-checked)
 const BASE_REFRESH_MS = 180000;                                    // base is sent with a 254 s hold
@@ -22,7 +23,7 @@ class Lights {
     // io: { write(id, rgb, sec, on) -> Promise<{ok, text, ms}>, ready() -> bool, baseRefreshOk() -> bool, log(s), now() }
     constructor(io, options) {
         this.io = io;
-        this.opt = Object.assign({ group: false, offFirst: false }, options || {});
+        this.opt = Object.assign({ group: false, offFirst: true, logTurn: true }, options || {});
         this.layers = {};                       // owner -> Map(id -> {rgb, hold})
         OWNERS.forEach((o) => { this.layers[o] = new Map(); });
         this.base = new Map();                  // id -> rgb (user colour applied in this session)
@@ -38,10 +39,13 @@ class Lights {
     now() { return this.io.now ? this.io.now() : Date.now(); }
 
     /* ------------------------------------------------ what the functions want */
+    // rgb null = this function wants the light OFF (e.g. the dark half of a blink). On the car a light
+    // that is on ignores a new colour, so a blink has to switch the light off, not dim it.
     want(owner, id, rgb, hold) {
         const m = this.layers[owner];
         const old = m.get(id);
-        if (!old || !same(old.rgb, rgb) || old.hold !== hold) m.set(id, { rgb: rgb.slice(), hold: hold });
+        if (rgb === null) { if (!old || old.rgb !== null) m.set(id, { rgb: null, hold: 0 }); }
+        else if (!old || !old.rgb || !same(old.rgb, rgb) || old.hold !== hold) m.set(id, { rgb: rgb.slice(), hold: hold });
         this.kick();
     }
     clear(owner, id) {
@@ -57,6 +61,7 @@ class Lights {
     desired(id) {
         for (const o of OWNERS) {
             const v = this.layers[o].get(id);
+            if (v && v.rgb === null) return { on: false, rgb: null, hold: 0, rank: RANK[o], owner: o };
             if (v) return { on: true, rgb: v.rgb, hold: v.hold, rank: RANK[o], owner: o };
         }
         const b = this.base.get(id);
@@ -136,8 +141,11 @@ class Lights {
         if (this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb)) {
             await this.io.write(target, d.rgb, 0, false);
         }
+        const t0 = this.now();
         const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on);   // off: as car-tested (colour ignored)
         const at = this.now();
+        // every turn-signal command, to compare its timing with the car's blink (video) afterwards
+        if (d.owner === 'turn' && this.opt.logTurn) this.io.log('turn cmd ID ' + target + ' ' + (d.on ? 'on ' + d.rgb.join(',') : 'off') + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
         this.stats.lastMs = r.ms || 0;
         if (r.ok) {
             this.stats.writes++;

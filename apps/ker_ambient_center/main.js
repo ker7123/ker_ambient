@@ -265,6 +265,13 @@ mgu.run({
             label(cv, '문 열림 경고', 572, 392, 25);
             label(cv,door && door.available ? '신호 수신' : '신호 대기',1018,391,20,UI.dim,'right');
             toggle(cv,'door',383,!!(door&&door.enabled),door?()=>command({cmd:'door',on:!door.enabled}):null);
+            // 0.3.7: how the dark half of a blink is made (turn signal and blind spot), plus a parked A/B test
+            const mode = ready() && status.config && status.config.features ? status.config.features.blink || 'off' : null;
+            label(cv, '깜빡임 방식', 572, 470, 25);
+            button(cv, 'blink-off', 760, 440, 120, 56, '끄기', ready() ? () => command({ cmd: 'blinkMode', mode: 'off' }) : null, mode === 'off');
+            button(cv, 'blink-dim', 890, 440, 120, 56, '1%', ready() ? () => command({ cmd: 'blinkMode', mode: 'dim' }) : null, mode === 'dim');
+            button(cv, 'blink-test', 1020, 440, 150, 56, status && status.task === 'blink test' ? '시험 중' : '비교 시험',
+                ready() && !status.task ? () => command({ cmd: 'blinkTest' }) : null);
         }
         function toggle(cv, key, y, on, action) {
             cv.roundRect(1074, y - 20, 94, 40, 20, on ? UI.accent : UI.dark);
@@ -287,7 +294,9 @@ mgu.run({
                 ready() && !status.task ? () => command({ cmd: 'probe' }) : null);
             button(cv, 'stop', 870, 77, 300, 60, '조명 원복',
                 ready() ? () => { pending = {}; flight = null; flightId = null; drag = null; command({ cmd: 'stop' }); } : null);
-            button(cv, 'zone-test', 550, 151, 620, 60, zone ? zoneLabel[zone] + ' 점등 · 시간 측정' : '조명 영역 선택',
+            button(cv, 'decide', 870, 151, 300, 60, status && status.task === 'decision tests' ? '결정 시험 중' : '차량 결정 시험',
+                ready() && !status.task ? () => command({ cmd: 'decide' }) : null);
+            button(cv, 'zone-test', 550, 151, 298, 60, zone ? zoneLabel[zone] + ' 점등' : '조명 영역 선택',
                 ready() && parking && !status.task && zone ? () => command({ cmd: 'zoneTest', zone: zone }) : null);
             if (test) label(cv, 'BDC 응답  ' + zoneLabel[test.zone] + '   ' + test.ok + '/' + test.total +
                 '   ' + test.ms + ' ms', 550, 241, 19);

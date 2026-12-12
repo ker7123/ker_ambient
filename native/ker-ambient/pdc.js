@@ -71,7 +71,7 @@ class ParkingLights {
     constructor(options) {
         this.io = options;
         this.enabled = false;
-        this.active = false; this.activeRaw = null; this.nativeRaw = null;
+        this.active = false; this.activeRaw = null; this.nativeRaw = null; this.allowed = null;
         this.samples = {};
         this.format = {};
         this.applied = new Map();
@@ -84,6 +84,11 @@ class ParkingLights {
         this.tick();
     }
 
+    // 0.7.3: the service says whether PDC colours may show at all (engine running, not in P)
+    setAllowed(on) {
+        on = !!on;
+        if (this.allowed !== on) { this.allowed = on; this.io.log('PDC allowed ' + on); if (!on) this.samples = {}; }
+    }
     setActive(on, raw) {
         if (this.active !== on || JSON.stringify(raw) !== JSON.stringify(this.activeRaw)) this.io.log('PDC active ' + on + ' ' + JSON.stringify(raw));
         this.active = on; this.activeRaw = raw;
@@ -117,7 +122,7 @@ class ParkingLights {
 
     distances(ranges) {
         const r = ranges;
-        const active = this.active && [r.front, r.rear].some(values => values && values.some(n => n < 253));
+        const active = this.allowed !== false && this.active && [r.front, r.rear].some(values => values && values.some(n => n < 253));
         if (!active) return {};
         const part = (a, start, end) => a ? a.slice(start, end) : [];
         return {
@@ -134,7 +139,7 @@ class ParkingLights {
         Object.keys(SOURCES).forEach(source => {
             last[source] = this.samples[source] ? this.samples[source].values : null;
         });
-        return { enabled: this.enabled, active: this.active, activeRaw: this.activeRaw, ranges: ranges, last: last, format: this.format,
+        return { enabled: this.enabled, allowed: this.allowed, active: this.active, activeRaw: this.activeRaw, ranges: ranges, last: last, format: this.format,
             distances: this.distances(ranges), limits: LIMITS };
     }
 

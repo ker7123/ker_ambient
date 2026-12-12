@@ -81,3 +81,14 @@ Binary 640 ms indicator profile with 1% RGB floor, no OFF between edges. LCA fla
 
 ## Center 0.3.6 (2026-12-12)
 App icon (`apps/ker_ambient_center/icon.png`, 140×140, tile 130×130 with a 5 px clear margin like the other ID7 app icons).
+
+## 0.7.3 / Center 0.3.7 (2026-12-13)
+- Car result (2026-12-12): turn, door and blind-spot lights stayed in their first colour (amber stayed on). A light that is on ignores a new colour, so 100%/1% never dimmed.
+- Every colour change now switches the light off first (was the `offFirst` option, now always on; `liveColor` turns it off for tests).
+- Blink dark half (turn signal and blind spot), setting `blink`: `off` (default, one off command; the car's own colour may show) or `dim` (off, then 1% amber; two commands, can lag). Center: 특수 기능 → 깜빡임 방식 끄기 / 1%.
+- New `blinkTest` (Center: 비교 시험, parked): driver door top blinks 6× on/off, then 6× on/off+1%, timing in results.txt.
+- Center 설정 page: 차량 결정 시험 button (the `decide` tests A–D).
+- Priority: blind spot > open door > turn signal > PDC > user colour (PDC was second).
+- PDC colours only with the engine running and the gearbox not in P (gear from Powertrain.dataDisplayGearboxSecure, as ker-cluster). After parking the PDC lights had stayed on.
+- ambient.log: every turn-signal command (`turn cmd ID 14 on|off ok N ms`), gear changes, `PDC allowed`.
+- Checked with the fake BDC (tests pass); not verified on the car.
