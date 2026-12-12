@@ -44,7 +44,6 @@ The BDC shows the colour for the given seconds and then the light goes back to n
 
 Only these requests can leave the service: the two light jobs, reads (`22`), session change (`10 01/03`) and tester present (`3E 80`).
 
-See [docs/TEST-PLAN.md](docs/TEST-PLAN.md) for the car test.
 
 ## Planned (after the test)
 - Blind spot (LCA): confirm live availability and the normal and acute stages against the factory mirror warning.
@@ -75,6 +74,10 @@ Binary 640 ms indicator profile with 1% RGB floor, no OFF between edges. LCA fla
 
 ## 0.7.1 (2026-12-12)
 - Every RGB channel is capped at 254 in the one place every command goes through (`set()`): 255 is lost on the car, 254 works. Palette and raw-RGB tests no longer send 255. Legacy "Ambient test" app values of 255 are sent as 254.
+
+## 0.7.2 (2026-12-12)
+- Lane change warning: the `requestWarningSteeringWheelExteriorMirror` EVENT is now asked for as a broadcast in the generated proxy (it went in as an attribute, so the car's proxy answered `Unknown event` and nothing arrived). Same fix as ker-log 1.0.0 (ker7123/ker_tools). Not verified on the car.
+- Repo clean-up: old app trees (Ambient test 0.2.0), the stale GEMINI.md / NEXT-SESSION.md / TEST-PLAN.md removed. Drive logs and USB copies now live in ker7123/ker_tools (KER Log).
 
 ## Center 0.3.6 (2026-12-12)
 App icon (`apps/ker_ambient_center/icon.png`, 140×140, tile 130×130 with a 5 px clear margin like the other ID7 app icons).

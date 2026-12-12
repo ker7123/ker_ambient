@@ -35,8 +35,11 @@ function start(WANT, log) {
     }
     function configGenerated(w, have) {
         if (!gen) gen = loadGenerator();
-        const attrs = {}; have.forEach((n) => { attrs[n] = 's'; });
-        const one = { proxies: {}, providers: {} }; one.proxies[w.id] = { attributes: attrs, instances: w.inst };
+        // fields go in as attributes, EVENTS as broadcasts (0.7.1 and before: the LCA event as an attribute -> "Unknown event")
+        const entry = catalogEntry(w.id) || {};
+        const attrs = {}, casts = [];
+        have.forEach((n) => { if (entry.events && entry.events[n]) casts.push(n); else attrs[n] = 's'; });
+        const one = { proxies: {}, providers: {} }; one.proxies[w.id] = { attributes: attrs, broadcasts: casts, instances: w.inst };
         const configs = gen.generate(db, one);
         return configs[w.id] || configs[Object.keys(configs)[0]];
     }

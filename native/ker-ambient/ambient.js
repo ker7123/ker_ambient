@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.7.1: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.7.2: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
@@ -28,7 +28,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.1';
+const VERSION = '0.7.2';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
