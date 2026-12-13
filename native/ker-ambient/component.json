@@ -1,7 +1,7 @@
 {
   "id": "ker-ambient",
   "kind": "tool",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "title": "Ambient light (ker7123)",
   "description": "G02 ambient lighting service: one light manager (priority LCA > PDC > door > turn > user colour, newest value wins), turn 100%/1% blink, PDC/LCA/door alerts, car decision tests. Stock safety functions unchanged; physical behavior requires vehicle verification. 0.7.4: saved colours on by themselves when the engine runs and kept up through auto start-stop; brightness of the user's colours (day / night by the dipped beam, colour scaling or the brightness byte); warnings stay at 100%; a failed off is retried after 0.5 s.",
   "mguHmi": [

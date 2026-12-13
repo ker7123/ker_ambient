@@ -266,13 +266,13 @@ mgu.run({
             label(cv, '문 열림 경고', 572, 392, 25);
             label(cv,door && door.available ? '신호 수신' : '신호 대기',1018,391,20,UI.dim,'right');
             toggle(cv,'door',383,!!(door&&door.enabled),door?()=>command({cmd:'door',on:!door.enabled}):null);
-            // 0.3.7: how the dark half of a blink is made (turn signal and blind spot), plus a parked A/B test
-            const mode = ready() && status.config && status.config.features ? status.config.features.blink || 'off' : null;
+            // 0.3.9: how the dark half of a blink is made (turn signal and blind spot). 밝기 값 = the light stays on and
+            // only the brightness byte goes down (car-checked 2026-12-14), so the car's own colour never shows.
+            const mode = ready() && status.config && status.config.features ? status.config.features.blink || 'level' : null;
             label(cv, '깜빡임 방식', 572, 470, 25);
-            button(cv, 'blink-off', 760, 440, 120, 56, '끄기', ready() ? () => command({ cmd: 'blinkMode', mode: 'off' }) : null, mode === 'off');
-            button(cv, 'blink-dim', 890, 440, 120, 56, '1%', ready() ? () => command({ cmd: 'blinkMode', mode: 'dim' }) : null, mode === 'dim');
-            button(cv, 'blink-test', 1020, 440, 150, 56, status && status.task === 'blink test' ? '시험 중' : '비교 시험',
-                ready() && !status.task ? () => command({ cmd: 'blinkTest' }) : null);
+            button(cv, 'blink-level', 760, 440, 130, 56, '밝기 값', ready() ? () => command({ cmd: 'blinkMode', mode: 'level' }) : null, mode === 'level');
+            button(cv, 'blink-off', 900, 440, 130, 56, '끄기', ready() ? () => command({ cmd: 'blinkMode', mode: 'off' }) : null, mode === 'off');
+            button(cv, 'blink-dim', 1040, 440, 130, 56, '1% (색)', ready() ? () => command({ cmd: 'blinkMode', mode: 'dim' }) : null, mode === 'dim');
         }
         // 0.3.8: brightness of the user's colours (day / night), auto colours at start; warnings stay at 100%
         function drawBrightness(cv) {
@@ -292,12 +292,16 @@ mgu.run({
             const features = ready() && status.config.features;
             label(cv, '시동 시 저장 색 자동 적용', 572, 349, 25);
             toggle(cv, 'auto-apply', 340, !!(features && features.autoApply !== false), features ? () => command({ cmd: 'autoApply', on: features.autoApply === false }) : null);
-            label(cv, '밝기 방식', 572, 425, 25);
-            button(cv, 'method-rgb', 760, 395, 120, 56, '색 값', light ? () => command({ cmd: 'brightness', method: 'rgb' }) : null, !!light && light.method === 'rgb');
-            button(cv, 'method-byte', 890, 395, 120, 56, '밝기 값', light ? () => command({ cmd: 'brightness', method: 'byte' }) : null, !!light && light.method === 'byte');
-            button(cv, 'bright-test', 1020, 395, 150, 56, status && status.task === 'brightness test' ? (status.now || '시험 중') : '비교 시험',
+            // 0.3.9: the brightness byte works on the car, so the method row became the dark side of a warning blink
+            label(cv, '깜빡임 어두운 쪽', 572, 425, 25);
+            [1, 5, 10, 20].forEach((lv, i) => button(cv, 'low-' + lv, 760 + i * 68, 395, 62, 54, lv + '%',
+                light ? () => command({ cmd: 'brightness', low: lv }) : null, !!light && light.low === lv));
+            const testing = !!(status && status.task === 'brightness test');
+            button(cv, 'bright-test', 1040, 395, 130, 56, testing ? '시험 중' : '추가 시험',
                 ready() && !status.task ? () => command({ cmd: 'brightTest' }) : null);
-            label(cv, '깜빡이 · 측후방 · 문 열림 경고는 항상 100%', 572, 485, 19, UI.dim);
+            // the running step gets the whole line (the button was too narrow for it)
+            if (testing && status.now) label(cv, '시험: ' + status.now, 572, 485, 21, UI.text);
+            else label(cv, '경고는 밝은 쪽 항상 100% · 밝기는 밝기 값으로 조절', 572, 485, 19, UI.dim);
         }
         function toggle(cv, key, y, on, action) {
             cv.roundRect(1074, y - 20, 94, 40, 20, on ? UI.accent : UI.dark);

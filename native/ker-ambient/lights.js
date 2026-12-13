@@ -41,13 +41,15 @@ class Lights {
     now() { return this.io.now ? this.io.now() : Date.now(); }
 
     /* ------------------------------------------------ what the functions want */
-    // rgb null = this function wants the light OFF (e.g. the dark half of a blink). On the car a light
-    // that is on ignores a new colour, so a blink has to switch the light off, not dim it.
-    want(owner, id, rgb, hold) {
+    // rgb null = this function wants the light OFF. On the car a light that is on ignores a new colour,
+    // but it does take a new brightness byte (car test 2026-12-14), so a blink keeps the colour and only
+    // changes level (1..100): the light never goes back to the car, and the car's own colour cannot show.
+    want(owner, id, rgb, hold, level) {
         const m = this.layers[owner];
         const old = m.get(id);
+        const lv = level ? Math.max(1, Math.min(100, level | 0)) : 100;
         if (rgb === null) { if (!old || old.rgb !== null) m.set(id, { rgb: null, hold: 0 }); }
-        else if (!old || !old.rgb || !same(old.rgb, rgb) || old.hold !== hold) m.set(id, { rgb: rgb.slice(), hold: hold });
+        else if (!old || !old.rgb || !same(old.rgb, rgb) || old.hold !== hold || lvl(old) !== lv) m.set(id, { rgb: rgb.slice(), hold: hold, level: lv });
         this.kick();
     }
     clear(owner, id) {
@@ -64,7 +66,7 @@ class Lights {
         for (const o of OWNERS) {
             const v = this.layers[o].get(id);
             if (v && v.rgb === null) return { on: false, rgb: null, hold: 0, rank: RANK[o], owner: o };
-            if (v) return { on: true, rgb: v.rgb, hold: v.hold, rank: RANK[o], owner: o };
+            if (v) return { on: true, rgb: v.rgb, level: lvl(v), hold: v.hold, rank: RANK[o], owner: o };
         }
         const b = this.base.get(id);
         if (b) return { on: true, rgb: b.rgb, level: b.level, hold: 254, rank: RANK.base, owner: 'base' };
@@ -140,14 +142,15 @@ class Lights {
     }
     async send(target, d, ids) {
         const s = target ? this.shown.get(target) : null;
-        if (this.opt.offFirst && d.on && s && s.on && (!same(s.rgb, d.rgb) || lvl(s) !== lvl(d))) {
+        // 0.7.6: only a new colour needs the light off first; a new brightness byte is taken while it stays on
+        if (this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb)) {
             await this.io.write(target, d.rgb, 0, false);
         }
         const t0 = this.now();
         const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on, d.on ? lvl(d) : 100);   // off: as car-tested (colour ignored)
         const at = this.now();
         // every turn-signal command, to compare its timing with the car's blink (video) afterwards
-        if (d.owner === 'turn' && this.opt.logTurn) this.io.log('turn cmd ID ' + target + ' ' + (d.on ? 'on ' + d.rgb.join(',') : 'off') + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
+        if (d.owner === 'turn' && this.opt.logTurn) this.io.log('turn cmd ID ' + target + ' ' + (d.on ? 'on ' + d.rgb.join(',') + ' L' + lvl(d) : 'off') + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
         this.stats.lastMs = r.ms || 0;
         if (r.ok) {
             this.stats.writes++;

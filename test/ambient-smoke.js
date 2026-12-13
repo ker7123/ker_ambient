@@ -123,9 +123,21 @@ async function test() {
     send({ cmd: 'pdc', on: false });
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'PDC off restores the user colour');
 
-    // turn signal (0.7.3 default 'off'): amber / off, colour changes go off first, then the user colour again
+    // turn signal (0.7.6 default 'level'): amber stays on, the brightness byte goes 100 / 10, never off while blinking
     start = logs.length;
     send({ cmd: 'turn', on: true });
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
+    await until(() => /FAKE BDC 14 ON 254,90,0 L10[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(start).join('')), 'level mode blink');
+    {
+        const t = logs.slice(start).join(''), b = t.slice(t.indexOf('FAKE BDC 14 ON 254,90,0'), t.lastIndexOf('L10'));
+        assert(!/FAKE BDC 14 OFF/.test(b), 'level mode must not switch off');
+    }
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
+    await until(() => last(14) === 'FAKE BDC 14 ON ' + color(colors.frontLeftUpper), 'turn end restores the user colour (level)');
+    // 'off' mode: amber / off, colour changes go off first, then the user colour again
+    send({ cmd: 'blinkMode', mode: 'off' });
+    await delay(300);
+    start = logs.length;
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
     await until(() => heard('FAKE BDC 14 ON 254,90,0', start), 'turn on');
     const onAt = logs.length;
@@ -163,7 +175,7 @@ async function test() {
     start = logs.length;
     send({ cmd: 'door', on: true });
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 1 } });
-    await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 3,0,0', start)), 'open door lights red');
+    await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 254,0,0 L10', start)), 'open door lights red (byte 10%)');
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 0 } });
     await until(() => last(1) === 'FAKE BDC 1 ON ' + color(colors.frontRightLower) && last(2) === 'FAKE BDC 2 ON ' + color(colors.frontRightUpper), 'door closed restores');
 
@@ -175,7 +187,7 @@ async function test() {
     assert.equal(status.config.features.lca, true, 'stop must not switch LCA off');
     assert.equal(status.config.features.door, true, 'stop must not switch door alert off');
     assert.equal(status.turn.enabled, false);
-    console.log('PASS: nine zones, newest scene wins, presets, timing, effects, PDC (not in P), turn on/off and off+1%, blind spot, door, stop keeps settings.');
+    console.log('PASS: nine zones, newest scene wins, presets, timing, effects, PDC (not in P), turn by brightness byte, off and off+1%, blind spot, door, stop keeps settings.');
 }
 
 test().catch(error => {

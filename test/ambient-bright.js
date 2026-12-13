@@ -29,7 +29,10 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     client.on('data', c => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { status = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); } });
     await until(() => status && !status.task, 'probe done');
     assert.equal(status.config.features.autoApply, true);
-    assert.deepEqual(status.config.light, { day: 100, night: 40, nightAuto: true, method: 'rgb' });
+    assert.deepEqual(status.config.light, { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 });
+    assert.equal(status.config.features.blink, 'level');
+    send({ cmd: 'brightness', method: 'rgb' });
+    await until(() => status.config.light.method === 'rgb', 'rgb method');
 
     // nothing before the engine runs, then the saved colours by themselves
     await delay(600);
@@ -57,23 +60,30 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     const from = logs.length;
     send({ cmd: 'turn', on: true });
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
-    await until(() => heard('FAKE BDC 14 ON 254,90,0\n', from) || heard('FAKE BDC 14 ON 254,90,0\r', from), 'turn amber at 100%');
-    assert(!/FAKE BDC 14 ON 254,90,0 L/.test(logs.slice(from).join('')), 'turn amber must be 100%');
+    await until(() => /FAKE BDC 14 ON 254,90,0 L10[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(from).join('')), 'turn: amber 100 -> 10 -> 100 by byte');
+    {
+        const t = logs.slice(from).join('');
+        const blink = t.slice(t.indexOf('FAKE BDC 14 ON 254,90,0'));
+        assert(!/FAKE BDC 14 OFF/.test(blink.slice(0, blink.lastIndexOf('L10'))), 'turn blink must not switch the light off');
+    }
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'BEIDE_BLINKER_AUS' } });
     await until(() => lastOn(14) === 'FAKE BDC 14 ON 224,128,3 L10', 'back to the dimmed colour');
 
-    // brightness test C: the light stays on while only the byte changes
+    // dark side of the blink: 1%
+    send({ cmd: 'brightness', low: 1 });
+    await until(() => status.config.light.low === 1, 'low 1%');
+    // test D / E: colour with a new byte while on, then 5% / 1%
     let f2 = logs.length;
     send({ cmd: 'brightTest' });
     await until(() => heard('brightness test done', f2), 'brightness test ends');
     const c = logs.slice(f2).join('');
-    const cPart = c.slice(c.indexOf('bright C on 100%'));
-    const between = cPart.slice(0, cPart.indexOf('bright C blink'));
-    assert(/FAKE BDC 14 ON 254,90,0 L10/.test(between) && !/FAKE BDC 14 OFF/.test(between), 'C steps without off');
-    assert(/bright C blink 100\/10 without off x8/.test(c), 'C blink done');
+    const d = c.slice(c.indexOf('FAKE BDC 14 ON 254,90,0'), c.indexOf('bright D3'));
+    assert(/FAKE BDC 14 ON 0,32,254 L90/.test(d) && !/FAKE BDC 14 OFF/.test(d), 'D: blue with a new byte, no off');
+    assert(/FAKE BDC 14 ON 254,90,0 L5/.test(c) && /FAKE BDC 14 ON 254,90,0 L1/.test(c), 'E: 5% and 1%');
     // settings kept
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'config.json'), 'utf8'));
-    assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte' });
+    assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte', low: 1 });
+    assert.equal(saved.rev, 2);
     console.log('PASS: auto colours at engine start, brightness by colour and by byte, night with the dipped beam, warnings 100%');
     child.kill('SIGTERM');
 })().catch(e => { console.error(e); child.kill('SIGKILL'); process.exitCode = 1; });
