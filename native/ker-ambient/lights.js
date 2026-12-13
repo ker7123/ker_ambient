@@ -19,7 +19,7 @@ const SPECIAL_MARGIN_MS = 1200;                                    // refresh a 
 
 function same(a, b) { return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
 // 0.7.4: the brightness byte of the BDC command (100 = full); only the base can be lower
-function lvl(x) { return x && x.level ? x.level : 100; }
+function lvl(x) { return x && typeof x.level === 'number' ? x.level : 100; }   // 0.7.7: 0 is a level
 
 class Lights {
     // io: { write(id, rgb, sec, on, level) -> Promise<{ok, text, ms}>, ready() -> bool, baseRefreshOk() -> bool, log(s), now() }
@@ -47,7 +47,7 @@ class Lights {
     want(owner, id, rgb, hold, level) {
         const m = this.layers[owner];
         const old = m.get(id);
-        const lv = level ? Math.max(1, Math.min(100, level | 0)) : 100;
+        const lv = typeof level === 'number' ? Math.max(0, Math.min(100, level | 0)) : 100;
         if (rgb === null) { if (!old || old.rgb !== null) m.set(id, { rgb: null, hold: 0 }); }
         else if (!old || !old.rgb || !same(old.rgb, rgb) || old.hold !== hold || lvl(old) !== lv) m.set(id, { rgb: rgb.slice(), hold: hold, level: lv });
         this.kick();
@@ -58,7 +58,7 @@ class Lights {
         if (m.delete(id)) this.kick();
     }
     owner(id) { for (const o of OWNERS) if (this.layers[o].has(id)) return o; return null; }
-    setBase(id, rgb, level) { if (rgb) this.base.set(id, { rgb: rgb.slice(), level: level || 100 }); else this.base.delete(id); this.kick(); }
+    setBase(id, rgb, level) { if (rgb) this.base.set(id, { rgb: rgb.slice(), level: typeof level === 'number' ? level : 100 }); else this.base.delete(id); this.kick(); }
     clearBase() { this.base.clear(); this.kick(); }
 
     // what the light should show now: {on, rgb, hold, rank}

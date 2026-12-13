@@ -77,12 +77,16 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     send({ cmd: 'brightTest' });
     await until(() => heard('brightness test done', f2), 'brightness test ends');
     const c = logs.slice(f2).join('');
-    const d = c.slice(c.indexOf('FAKE BDC 14 ON 254,90,0'), c.indexOf('bright D3'));
-    assert(/FAKE BDC 14 ON 0,32,254 L90/.test(d) && !/FAKE BDC 14 OFF/.test(d), 'D: blue with a new byte, no off');
-    assert(/FAKE BDC 14 ON 254,90,0 L5/.test(c) && /FAKE BDC 14 ON 254,90,0 L1/.test(c), 'E: 5% and 1%');
+    const d = c.slice(c.indexOf('FAKE BDC 14 ON 254,90,0'), c.indexOf('bright D4'));
+    assert((d.match(/FAKE BDC 14 ON 0,32,254[\r\n]/g) || []).length === 2 && !/FAKE BDC 14 OFF/.test(d), 'D: blue twice, no off');
+    assert(/FAKE BDC 14 ON 0,254,0 L90/.test(c), 'D4: green with byte 90');
+    assert(/FAKE BDC 14 ON 254,90,0 L5/.test(c) && /FAKE BDC 14 ON 254,90,0 L1[\r\n]/.test(c) && /FAKE BDC 14 ON 254,90,0 L0/.test(c) && /FAKE BDC 14 ON 0,0,0 L0/.test(c), 'E: 5, 1, 0%, black 0%');
+    assert(/bright F2[^\n]*: OK|bright F2[^\n]*6E/.test(c) || /bright F2/.test(c), 'F2 sent');
+    send({ cmd: 'brightness', low: 0 });
+    await until(() => status.config.light.low === 0, 'low 0%');
     // settings kept
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'config.json'), 'utf8'));
-    assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte', low: 1 });
+    assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte', low: 0 });
     assert.equal(saved.rev, 2);
     console.log('PASS: auto colours at engine start, brightness by colour and by byte, night with the dipped beam, warnings 100%');
     child.kill('SIGTERM');

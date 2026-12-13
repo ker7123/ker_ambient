@@ -37,7 +37,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.6';
+const VERSION = '0.7.7';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -103,7 +103,7 @@ const config = {
     // 0.7.6: low = the dark half of a warning blink (turn, blind spot) by the brightness byte, in %
     light: { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 }
 };
-const LOWS = [1, 5, 10, 20];
+const LOWS = [0, 1, 5, 10, 20];   // 0.7.7: 0 = dark with the light still on (if the car keeps it ours)
 const LEVELS = [10, 25, 40, 60, 80, 100];
 function cleanLevel(v, fallback) { const n = Number(v); return isNaN(n) ? fallback : Math.max(10, Math.min(100, Math.round(n))); }
 function cabinColors(value) {
@@ -250,17 +250,18 @@ const PALETTE = [['1 red', [254, 0, 0]], ['2 green', [0, 254, 0]], ['3 green 128
     ['5 lime', [128, 254, 0]], ['6 yellow', [254, 254, 0]], ['7 cyan', [0, 254, 254]], ['8 blue', [0, 0, 254]],
     ['9 purple', [160, 0, 254]], ['10 orange', [254, 90, 0]], ['11 white', [254, 254, 254]]];
 let did = [0xDA, 0x5E];
-async function set(id, rgb, sec, on, level) {
+async function set(id, rgb, sec, on, level, useDid) {
     // every channel 0..254: 255 is lost on the car (green 255 showed as 0, 254 works - checked 2026-12)
     const ch = (v) => Math.max(0, Math.min(254, v | 0));
     // the byte after on/off has always been 100; 0.7.4 sends a lower value for the 'byte' brightness method
-    const lv = level === undefined ? 100 : Math.max(1, Math.min(100, level | 0));
-    const d = did.concat([id & 31, on === false ? 0 : 1, lv, ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), Math.max(0, Math.min(254, sec | 0))]);
+    // 0.7.7: 0 is allowed (ambient_config's dark blink: on, black, brightness 0 - not the car's own colour)
+    const lv = level === undefined ? 100 : Math.max(0, Math.min(100, level | 0));
+    const d = (useDid || did).concat([id & 31, on === false ? 0 : 1, lv, ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), Math.max(0, Math.min(254, sec | 0))]);
     let r = await req(0x2E, d);
     if (!r.ok && (r.nrc === 0x7E || r.nrc === 0x7F || r.nrc === 0x22) && session !== 'extended') {
         if (await extended()) r = await req(0x2E, d);
     }
-    if (!r.ok && r.nrc === 0x31 && did[0] === 0xDA && id === 1) {
+    if (!r.ok && !useDid && r.nrc === 0x31 && did[0] === 0xDA && id === 1) {
         const other = [0xE3, 0xD1].concat(d.slice(2));
         const r2 = await req(0x2E, other);
         if (r2.ok || r2.nrc !== 0x31) { did = [0xE3, 0xD1]; result('using 2E E3 D1 (DA 5E: ' + r.text + ')'); return r2; }
@@ -373,41 +374,53 @@ function setBrightness(m) {
     if (lights.base.size) applyBase('setting');
     push();
 }
-// 0.7.6 test, parked, driver door top (ID 14). A/B/C of 0.7.5 are answered (byte works while on, colour does not).
-//   D) a new colour while the light is on, sent together with a new brightness byte: does the car take it then?
-//      (if yes, even the switch from the user's colour to amber needs no off)
-//   E) how dark the low side can go: 5% and 1% while on, then a 100 / 1% blink
+// 0.7.7 test, parked, driver door top (ID 14), ideas from ambient_config (idrive7-apps), which the user ran first:
+//   D) a new colour while on: once, once more (ambient_config sends every still colour twice, 0.7 s apart), then
+//      with a new brightness byte. If the 2nd write takes it, colour changes need no off at all.
+//   E) the dark side: 10 / 5 / 1%, then black at brightness 0 with the light ON (ambient_config's dark blink:
+//      "black, not the car's own colour"), then a 100 / black blink
+//   F) ID 0 on both buses (2E DA 5E and 2E E3 D1): every light, the rear footwells 7 / 18 too?
 async function brightnessTest() {
-    const A = [254, 90, 0], BLUE = [0, 32, 254];
+    const A = [254, 90, 0], BLUE = [0, 32, 254], GREEN = [0, 254, 0], BLACK = [0, 0, 0];
     async function wait(ms) { for (let t = 0; t < ms && !stopFlag; t += 100) await sleep(100); }
-    async function step(label, rgb, lv, ms) {
+    async function step(label, rgb, lv, ms, id, useDid) {
         if (stopFlag) return;
         now = label; push();
-        const r = await set(14, rgb, 10, true, lv);
+        const r = await set(id === undefined ? 14 : id, rgb, 10, true, lv, useDid);
         result('bright ' + label + ': ' + r.text);
         await wait(ms);
     }
     await set(14, A, 0, false).catch(() => {});
     await step('D1 주황 100%', A, 100, 2500);
-    await step('D2 파랑 90% (끄지 않고)', BLUE, 90, 3000);
-    await step('D3 파랑 100% (끄지 않고)', BLUE, 100, 3000);
+    await step('D2 파랑 (끄지 않고 한 번)', BLUE, 100, 2500);
+    await step('D3 파랑 (한 번 더)', BLUE, 100, 2500);
+    await step('D4 초록 + 밝기 90%', GREEN, 90, 3000);
     await set(14, A, 0, false).catch(() => {});
     await wait(1000);
-    await step('E1 주황 100%', A, 100, 2500);
-    await step('E2 주황 10%', A, 10, 2500);
-    await step('E3 주황 5%', A, 5, 2500);
-    await step('E4 주황 1%', A, 1, 2500);
+    await step('E1 주황 100%', A, 100, 2000);
+    await step('E2 주황 10%', A, 10, 2000);
+    await step('E3 주황 5%', A, 5, 2000);
+    await step('E4 주황 1%', A, 1, 2000);
+    await step('E5 주황 0% (켠 채로)', A, 0, 2500);
+    await step('E6 검정 0% (켠 채로)', BLACK, 0, 2500);
     if (!stopFlag) {
-        now = 'E5 주황 100 ↔ 1% 깜빡임'; push();
+        now = 'E7 주황 100% ↔ 0% 깜빡임'; push();
         const t0 = Date.now();
         for (let i = 0; i < 12 && !stopFlag; i++) {
             await sleep(Math.max(0, t0 + i * 320 - Date.now()));
-            await set(14, A, 2, true, i % 2 === 0 ? 100 : 1);
+            await set(14, A, 2, true, i % 2 === 0 ? 100 : 0);
         }
     }
     await set(14, A, 0, false).catch(() => {});
+    await wait(1000);
+    // F: every light blue at once, bus 1 then bus 2; then both given back to the car
+    IDS.forEach((id) => touched.add(id));
+    await step('F1 전체 파랑 (버스 1)', BLUE, 100, 3000, 0, [0xDA, 0x5E]);
+    await step('F2 전체 파랑 (버스 2 추가: 뒷좌석 발밑?)', BLUE, 100, 3000, 0, [0xE3, 0xD1]);
+    await set(0, BLUE, 0, false, 0, [0xDA, 0x5E]).catch(() => {});
+    await set(0, BLUE, 0, false, 0, [0xE3, 0xD1]).catch(() => {});
     now = ''; push();
-    result('brightness test ' + (stopFlag ? 'stopped' : 'done') + ': D) turned blue without off? E) 5% / 1% still lit?');
+    result('brightness test ' + (stopFlag ? 'stopped' : 'done') + ': D2/D3/D4 blue or green? E2-E6 lit, dark or car colour? E7 other colour? F2 rear footwells?');
 }
 
 // User colours: the base under every special function. Waits until the lights show them (for the centre app).

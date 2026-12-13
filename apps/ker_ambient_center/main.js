@@ -294,7 +294,7 @@ mgu.run({
             toggle(cv, 'auto-apply', 340, !!(features && features.autoApply !== false), features ? () => command({ cmd: 'autoApply', on: features.autoApply === false }) : null);
             // 0.3.9: the brightness byte works on the car, so the method row became the dark side of a warning blink
             label(cv, '깜빡임 어두운 쪽', 572, 425, 25);
-            [1, 5, 10, 20].forEach((lv, i) => button(cv, 'low-' + lv, 760 + i * 68, 395, 62, 54, lv + '%',
+            [0, 1, 5, 10, 20].forEach((lv, i) => button(cv, 'low-' + lv, 760 + i * 54, 395, 50, 54, lv + '%',
                 light ? () => command({ cmd: 'brightness', low: lv }) : null, !!light && light.low === lv));
             const testing = !!(status && status.task === 'brightness test');
             button(cv, 'bright-test', 1040, 395, 130, 56, testing ? '시험 중' : '추가 시험',
