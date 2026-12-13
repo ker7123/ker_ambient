@@ -14,7 +14,7 @@ const logs = [];
 [child.stdout, child.stderr].forEach(st => { st.setEncoding('utf8'); st.on('data', c => logs.push(c)); });
 let client, status;
 async function until(check, what) {
-    const end = Date.now() + 15000;
+    const end = Date.now() + 40000;
     while (Date.now() < end) { if (check()) return; await delay(25); }
     assert.fail(what + '\n' + logs.join('').split('\n').slice(-15).join('\n'));
 }
@@ -62,6 +62,15 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'BEIDE_BLINKER_AUS' } });
     await until(() => lastOn(14) === 'FAKE BDC 14 ON 224,128,3 L10', 'back to the dimmed colour');
 
+    // brightness test C: the light stays on while only the byte changes
+    let f2 = logs.length;
+    send({ cmd: 'brightTest' });
+    await until(() => heard('brightness test done', f2), 'brightness test ends');
+    const c = logs.slice(f2).join('');
+    const cPart = c.slice(c.indexOf('bright C on 100%'));
+    const between = cPart.slice(0, cPart.indexOf('bright C blink'));
+    assert(/FAKE BDC 14 ON 254,90,0 L10/.test(between) && !/FAKE BDC 14 OFF/.test(between), 'C steps without off');
+    assert(/bright C blink 100\/10 without off x8/.test(c), 'C blink done');
     // settings kept
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'config.json'), 'utf8'));
     assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte' });

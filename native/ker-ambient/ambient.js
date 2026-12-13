@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.7.4: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.7.5: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
@@ -33,7 +33,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.4';
+const VERSION = '0.7.5';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -360,7 +360,8 @@ function setBrightness(m) {
     if (lights.base.size) applyBase('setting');
     push();
 }
-// parked, driver door top (ID 14): amber 100 / 40 / 10% by the brightness byte, then by scaling the colour
+// parked, driver door top (ID 14): amber 100 / 40 / 10% by the brightness byte, then by scaling the colour,
+// then C) brightness byte changes while the light stays on (steps, then a 100/10% blink)
 async function brightnessTest() {
     const A = [254, 90, 0];
     for (const method of ['byte', 'rgb']) {
@@ -374,8 +375,32 @@ async function brightnessTest() {
             for (let t = 0; t < 2500 && !stopFlag; t += 100) await sleep(100);
         }
     }
+    // C) the light stays ON: only the brightness byte changes (no off in between, so the car's own colour has no gap).
+    //    1) 100 -> 90 -> ... -> 10 in 1.2 s steps, 2) blink 100 <-> 10 with the turn signal's 640 ms.
     await set(14, A, 0, false).catch(() => {});
-    result('brightness test ' + (stopFlag ? 'stopped' : 'done') + ': did A) dim like B)? pick 밝기 값 or 색 값 on the 밝기 page');
+    if (!stopFlag) {
+        now = 'C) 켠 채로 밝기 값 100%'; push();
+        let r = await set(14, A, 10, true, 100);
+        result('bright C on 100%: ' + r.text);
+        for (let lv = 90; lv >= 10 && !stopFlag; lv -= 10) {
+            await sleep(1200);
+            now = 'C) 켠 채로 밝기 값 ' + lv + '%'; push();
+            r = await set(14, A, 10, true, lv);
+            result('bright C ' + lv + '% without off: ' + r.text + ' (' + r.ms + ' ms)');
+        }
+        for (let t = 0; t < 2000 && !stopFlag; t += 100) await sleep(100);
+        now = 'C) 켠 채로 100 ↔ 10% 깜빡임'; push();
+        const t0 = Date.now(), late = [];
+        for (let i = 0; i < 16 && !stopFlag; i++) {
+            const at = t0 + i * 320;
+            await sleep(Math.max(0, at - Date.now()));
+            await set(14, A, 2, true, i % 2 === 0 ? 100 : 10);
+            late.push(Date.now() - at);
+        }
+        if (late.length) result('bright C blink 100/10 without off x8: each half done ' + Math.min.apply(null, late) + '-' + Math.max.apply(null, late) + ' ms after its time (half = 320 ms)');
+    }
+    await set(14, A, 0, false).catch(() => {});
+    result('brightness test ' + (stopFlag ? 'stopped' : 'done') + ': A) dim like B)? C) did it step down and blink with no car colour?');
 }
 
 // User colours: the base under every special function. Waits until the lights show them (for the centre app).
