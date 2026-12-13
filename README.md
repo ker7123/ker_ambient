@@ -92,3 +92,12 @@ App icon (`apps/ker_ambient_center/icon.png`, 140×140, tile 130×130 with a 5 p
 - PDC colours only with the engine running and the gearbox not in P (gear from Powertrain.dataDisplayGearboxSecure, as ker-cluster). After parking the PDC lights had stayed on.
 - ambient.log: every turn-signal command (`turn cmd ID 14 on|off ok N ms`), gear changes, `PDC allowed`.
 - Checked with the fake BDC (tests pass); not verified on the car.
+
+## 0.7.4 / Center 0.3.8 (2026-12-13)
+- **시동 시 저장 색 자동 적용** (`autoApply`, 기본 켜짐): 서비스가 시작된 뒤 처음 엔진이 돌면 저장된 9개 영역 색을 켬. 예전에는 장면을 눌러야만 켜졌음.
+- **오토 스톱 중에도 색 유지**: 내 색 재전송 조건이 "RPM > 0"에서 "엔진이 돌거나, 5분 안에 돌았고 P가 아님"으로 바뀜. 측후방 D347 읽기와 PDC 조건도 같음. 예전에는 신호 대기 중 엔진이 서면 4분 뒤 순정 색으로 돌아갔음.
+- **밝기** (Center 새 탭 `밝기`): 주간·야간 밝기 10/25/40/60/80/100%, 야간 자동(전조등 `Vehicle2.statusLightStatus.statusDippedBeam`: 켜지고 15초 뒤 야간, 꺼지고 60초 뒤 주간 — 터널 대비). 내 색에만 적용, 깜빡이·측후방·문 열림은 항상 100%.
+- 밝기 방식: `색 값`(RGB를 낮춤, 확실히 동작) / `밝기 값`(명령의 밝기 바이트, 지금까지 항상 100 — 차에서 동작 확인 필요). `비교 시험`(주차 중): 운전석 도어 상단에 주황 100/40/10%를 밝기 값으로, 그다음 색 값으로 보여 줌.
+- 끄기 명령이 실패하면 3초가 아니라 0.5초 뒤 다시 보냄 (12-13 로그: `light 14 off: no reply` 두 번 → 주황이 남던 원인 후보).
+- 테스트: `node test/ambient-bright.js` (자동 적용, 밝기 두 방식, 야간, 경고 100%). 가짜 BDC로만 확인, 차에서는 미확인.
+

@@ -18,15 +18,17 @@ const BASE_REFRESH_MS = 180000;                                    // base is se
 const SPECIAL_MARGIN_MS = 1200;                                    // refresh a short hold this long before it ends
 
 function same(a, b) { return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
+// 0.7.4: the brightness byte of the BDC command (100 = full); only the base can be lower
+function lvl(x) { return x && x.level ? x.level : 100; }
 
 class Lights {
-    // io: { write(id, rgb, sec, on) -> Promise<{ok, text, ms}>, ready() -> bool, baseRefreshOk() -> bool, log(s), now() }
+    // io: { write(id, rgb, sec, on, level) -> Promise<{ok, text, ms}>, ready() -> bool, baseRefreshOk() -> bool, log(s), now() }
     constructor(io, options) {
         this.io = io;
         this.opt = Object.assign({ group: false, offFirst: true, logTurn: true }, options || {});
         this.layers = {};                       // owner -> Map(id -> {rgb, hold})
         OWNERS.forEach((o) => { this.layers[o] = new Map(); });
-        this.base = new Map();                  // id -> rgb (user colour applied in this session)
+        this.base = new Map();                  // id -> {rgb, level} (user colour applied in this session)
         this.shown = new Map();                 // id -> {on, rgb, hold, at} as last sent successfully
         this.failAt = new Map();                // id -> time of the last failed write (back off 3 s)
         this.busy = false;
@@ -54,7 +56,7 @@ class Lights {
         if (m.delete(id)) this.kick();
     }
     owner(id) { for (const o of OWNERS) if (this.layers[o].has(id)) return o; return null; }
-    setBase(id, rgb) { if (rgb) this.base.set(id, rgb.slice()); else this.base.delete(id); this.kick(); }
+    setBase(id, rgb, level) { if (rgb) this.base.set(id, { rgb: rgb.slice(), level: level || 100 }); else this.base.delete(id); this.kick(); }
     clearBase() { this.base.clear(); this.kick(); }
 
     // what the light should show now: {on, rgb, hold, rank}
@@ -65,7 +67,7 @@ class Lights {
             if (v) return { on: true, rgb: v.rgb, hold: v.hold, rank: RANK[o], owner: o };
         }
         const b = this.base.get(id);
-        if (b) return { on: true, rgb: b, hold: 254, rank: RANK.base, owner: 'base' };
+        if (b) return { on: true, rgb: b.rgb, level: b.level, hold: 254, rank: RANK.base, owner: 'base' };
         return { on: false, rgb: null, hold: 0, rank: RANK.off, owner: null };
     }
     // something else (a test) changed these lights: send their wanted state again
@@ -79,7 +81,7 @@ class Lights {
         const fail = this.failAt.get(id);
         if (fail && now - fail < 3000) return null;
         if (!d.on) return s && s.on ? d : null;                        // give the light back to the car
-        if (!s || !s.on || !same(s.rgb, d.rgb)) return d;
+        if (!s || !s.on || !same(s.rgb, d.rgb) || lvl(s) !== lvl(d)) return d;
         if (d.owner === 'base') return now - s.at >= BASE_REFRESH_MS && this.io.baseRefreshOk() ? d : null;
         return now - s.at >= d.hold * 1000 - SPECIAL_MARGIN_MS ? d : null;
     }
@@ -131,18 +133,18 @@ class Lights {
         const first = list[0];
         if (first.d.owner !== 'base') return null;
         const rgb = first.d.rgb;
-        const waiting = list.filter((x) => x.d.owner === 'base' && same(x.d.rgb, rgb) && GROUP0.indexOf(x.id) >= 0);
+        const waiting = list.filter((x) => x.d.owner === 'base' && same(x.d.rgb, rgb) && lvl(x.d) === lvl(first.d) && GROUP0.indexOf(x.id) >= 0);
         if (waiting.length < 3) return null;
-        if (!GROUP0.every((id) => { const d = this.desired(id); return d.owner === 'base' && same(d.rgb, rgb); })) return null;
+        if (!GROUP0.every((id) => { const d = this.desired(id); return d.owner === 'base' && same(d.rgb, rgb) && lvl(d) === lvl(first.d); })) return null;
         return { d: first.d, ids: GROUP0.slice() };
     }
     async send(target, d, ids) {
         const s = target ? this.shown.get(target) : null;
-        if (this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb)) {
+        if (this.opt.offFirst && d.on && s && s.on && (!same(s.rgb, d.rgb) || lvl(s) !== lvl(d))) {
             await this.io.write(target, d.rgb, 0, false);
         }
         const t0 = this.now();
-        const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on);   // off: as car-tested (colour ignored)
+        const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on, d.on ? lvl(d) : 100);   // off: as car-tested (colour ignored)
         const at = this.now();
         // every turn-signal command, to compare its timing with the car's blink (video) afterwards
         if (d.owner === 'turn' && this.opt.logTurn) this.io.log('turn cmd ID ' + target + ' ' + (d.on ? 'on ' + d.rgb.join(',') : 'off') + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
@@ -152,12 +154,13 @@ class Lights {
             if (target === 0) this.stats.group++;
             ids.forEach((id) => {
                 this.failAt.delete(id);
-                if (d.on) this.shown.set(id, { on: true, rgb: d.rgb.slice(), hold: d.hold, at: at });
+                if (d.on) this.shown.set(id, { on: true, rgb: d.rgb.slice(), level: lvl(d), hold: d.hold, at: at });
                 else this.shown.delete(id);
             });
         } else {
             this.stats.failed++;
-            ids.forEach((id) => this.failAt.set(id, at));
+            // 0.7.4: a failed OFF is tried again after 0.5 s, not 3 s (an amber light stayed on after the turn signal)
+            ids.forEach((id) => this.failAt.set(id, d.on ? at : at - 2500));
             this.io.log('light ' + target + ' ' + (d.on ? d.owner + ' ' + d.rgb.join(',') : 'off') + ': ' + r.text);
         }
         return r;
@@ -168,7 +171,7 @@ class Lights {
         return new Promise((resolve) => {
             const check = () => {
                 const now = this.now();
-                const left = ids.filter((id) => { const d = this.desired(id), s = this.shown.get(id); return d.on ? !(s && s.on && same(s.rgb, d.rgb)) : !!(s && s.on); });
+                const left = ids.filter((id) => { const d = this.desired(id), s = this.shown.get(id); return d.on ? !(s && s.on && same(s.rgb, d.rgb) && lvl(s) === lvl(d)) : !!(s && s.on); });
                 if (!left.length || now - t0 >= timeoutMs) return resolve({ ok: ids.length - left.length, total: ids.length });
                 setTimeout(check, 100);
             };

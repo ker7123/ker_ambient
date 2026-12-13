@@ -14,7 +14,8 @@ const UI = {
     neutral: '#3b3938', text: '#fff5e9', dim: '#c7b7ab', accent: '#e08003',
     sel: '#e08003', selText: '#21170e'
 };
-const TABS = ['색상 지정', '효과 설정', '특수 기능', '설정'];
+const TABS = ['색상 지정', '효과 설정', '특수 기능', '밝기', '설정'];
+const LEVELS = [10, 25, 40, 60, 80, 100];
 const EFFECTS = ['솔리드', '페이드', '레인보우'];
 const CHANNELS = [['R', '#f47776'], ['G', '#81cc92'], ['B', '#7daaff']];
 const HEX_KEYS = '0123456789ABCDEF'.split('');
@@ -273,6 +274,31 @@ mgu.run({
             button(cv, 'blink-test', 1020, 440, 150, 56, status && status.task === 'blink test' ? '시험 중' : '비교 시험',
                 ready() && !status.task ? () => command({ cmd: 'blinkTest' }) : null);
         }
+        // 0.3.8: brightness of the user's colours (day / night), auto colours at start; warnings stay at 100%
+        function drawBrightness(cv) {
+            label(cv, '밝기', 550, 60, 25);
+            const light = ready() && status.config.light;
+            const b = ready() && status.brightness;
+            const rows = [['day', '주간 밝기', 98], ['night', '야간 밝기', 187]];
+            rows.forEach(([key, name, y]) => {
+                label(cv, name, 572, y + 36, 25);
+                LEVELS.forEach((lv, i) => button(cv, 'lv-' + key + '-' + lv, 760 + i * 68, y, 62, 54, lv + '%',
+                    light ? () => { const m = { cmd: 'brightness' }; m[key] = lv; command(m); } : null, !!light && light[key] === lv));
+            });
+            label(cv, '야간 자동 (전조등)', 572, 279, 25);
+            const nowText = !b ? '' : b.dipped === null ? '전조등 신호 대기' : (b.night ? '지금 야간' : '지금 주간') + ' · ' + b.level + '%';
+            label(cv, nowText, 1018, 278, 20, UI.dim, 'right');
+            toggle(cv, 'night-auto', 270, !!(light && light.nightAuto), light ? () => command({ cmd: 'brightness', nightAuto: !light.nightAuto }) : null);
+            const features = ready() && status.config.features;
+            label(cv, '시동 시 저장 색 자동 적용', 572, 349, 25);
+            toggle(cv, 'auto-apply', 340, !!(features && features.autoApply !== false), features ? () => command({ cmd: 'autoApply', on: features.autoApply === false }) : null);
+            label(cv, '밝기 방식', 572, 425, 25);
+            button(cv, 'method-rgb', 760, 395, 120, 56, '색 값', light ? () => command({ cmd: 'brightness', method: 'rgb' }) : null, !!light && light.method === 'rgb');
+            button(cv, 'method-byte', 890, 395, 120, 56, '밝기 값', light ? () => command({ cmd: 'brightness', method: 'byte' }) : null, !!light && light.method === 'byte');
+            button(cv, 'bright-test', 1020, 395, 150, 56, status && status.task === 'brightness test' ? (status.now || '시험 중') : '비교 시험',
+                ready() && !status.task ? () => command({ cmd: 'brightTest' }) : null);
+            label(cv, '깜빡이 · 측후방 · 문 열림 경고는 항상 100%', 572, 485, 19, UI.dim);
+        }
         function toggle(cv, key, y, on, action) {
             cv.roundRect(1074, y - 20, 94, 40, 20, on ? UI.accent : UI.dark);
             cv.circle(on ? 1146 : 1096, y, 15, on ? UI.selText : action ? UI.text : '#a99b91');
@@ -379,7 +405,7 @@ mgu.run({
             cv.fillRect(1206, 0, 1, height, UI.dark);
             G.frame(cv, UI, TABS, tab);
             drawCar(cv, height);
-            [drawRgb, drawEffects, drawSpecial, drawSettings][tab](cv);
+            [drawRgb, drawEffects, drawSpecial, drawBrightness, drawSettings][tab](cv);
             drawPresets(cv, height);
             return ctx.ui.image('MAIN_GFX', cv);
         });

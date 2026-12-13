@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.7.3: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.7.4: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
+//   - 0.7.4: the saved colours go on by themselves once the engine runs; they are kept up through auto start-stop
+//     (until P or 5 min without the engine); brightness for the user's colours (day / night with the dipped beam,
+//     by scaling the colour or by the command's brightness byte); warnings (turn, blind spot, door) stay at 100%.
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON):
 //   app -> service {"cmd":"status"}
@@ -18,6 +21,8 @@
 //                | {"cmd":"sweep", from, to, sec, color}
 //                | {"cmd":"speed", id, n} | {"cmd":"fast", id, n} | {"cmd":"colours", id, gap}
 //                | {"cmd":"blink", id, n} | {"cmd":"probe"} | {"cmd":"turn", on:true|false} | {"cmd":"stop"}
+//                | {"cmd":"brightness", day?, night?, nightAuto?, method?:"rgb"|"byte"} | {"cmd":"brightTest"}
+//                | {"cmd":"autoApply", on:true|false}
 //   service -> app {"ev":"status", version, link, session, did, task, now, lines, answered, turn, config}
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net');
@@ -28,7 +33,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.3';
+const VERSION = '0.7.4';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -87,8 +92,13 @@ const config = {
     slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
     cabin: {},
     scenes: [null, null, null],
-    features: { pdc: false, lca: false, door: false, group: false, liveColor: false, blink: 'off' }
+    features: { pdc: false, lca: false, door: false, group: false, liveColor: false, blink: 'off', autoApply: true },
+    // 0.7.4: brightness of the user's colours only, in %. method 'rgb' scales the colour, 'byte' sends the
+    // command's brightness byte (car test decides which works)
+    light: { day: 100, night: 40, nightAuto: true, method: 'rgb' }
 };
+const LEVELS = [10, 25, 40, 60, 80, 100];
+function cleanLevel(v, fallback) { const n = Number(v); return isNaN(n) ? fallback : Math.max(10, Math.min(100, Math.round(n))); }
 function cabinColors(value) {
     const colors = {};
     CABIN_KEYS.forEach((key) => {
@@ -122,6 +132,13 @@ function loadConfig() {
                 // colour change switches the light off first unless liveColor is set. The old 'offFirst' key is ignored.
                 config.features.liveColor = raw.features.liveColor === true;
                 config.features.blink = raw.features.blink === 'dim' ? 'dim' : 'off';
+                config.features.autoApply = raw.features.autoApply !== false;
+            }
+            if (raw.light) {
+                config.light.day = cleanLevel(raw.light.day, 100);
+                config.light.night = cleanLevel(raw.light.night, 40);
+                config.light.nightAuto = raw.light.nightAuto !== false;
+                config.light.method = raw.light.method === 'byte' ? 'byte' : 'rgb';
             }
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
@@ -221,10 +238,12 @@ const PALETTE = [['1 red', [254, 0, 0]], ['2 green', [0, 254, 0]], ['3 green 128
     ['5 lime', [128, 254, 0]], ['6 yellow', [254, 254, 0]], ['7 cyan', [0, 254, 254]], ['8 blue', [0, 0, 254]],
     ['9 purple', [160, 0, 254]], ['10 orange', [254, 90, 0]], ['11 white', [254, 254, 254]]];
 let did = [0xDA, 0x5E];
-async function set(id, rgb, sec, on) {
+async function set(id, rgb, sec, on, level) {
     // every channel 0..254: 255 is lost on the car (green 255 showed as 0, 254 works - checked 2026-12)
     const ch = (v) => Math.max(0, Math.min(254, v | 0));
-    const d = did.concat([id & 31, on === false ? 0 : 1, 100, ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), Math.max(0, Math.min(254, sec | 0))]);
+    // the byte after on/off has always been 100; 0.7.4 sends a lower value for the 'byte' brightness method
+    const lv = level === undefined ? 100 : Math.max(1, Math.min(100, level | 0));
+    const d = did.concat([id & 31, on === false ? 0 : 1, lv, ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), Math.max(0, Math.min(254, sec | 0))]);
     let r = await req(0x2E, d);
     if (!r.ok && (r.nrc === 0x7E || r.nrc === 0x7F || r.nrc === 0x22) && session !== 'extended') {
         if (await extended()) r = await req(0x2E, d);
@@ -292,12 +311,72 @@ async function applyZone(zone, rawRgb, sec) {
 
 /* ------------------------------------------------------------------ the light manager (lights.js) */
 const lights = new Lights({
-    write: (id, rgb, sec, on) => set(id, rgb, sec, on).catch((e) => ({ ok: false, text: String(e && e.message || e), ms: 0 })),
+    write: (id, rgb, sec, on, level) => set(id, rgb, sec, on, level).catch((e) => ({ ok: false, text: String(e && e.message || e), ms: 0 })),
     ready: () => !!tasu && avail,
-    // the user's colour is kept up (254 s hold, sent again every 3 min) only while the engine runs
-    baseRefreshOk: () => engineRunning(),
+    // the user's colour is kept up (254 s hold, sent again every 3 min) while the car is in use (0.7.4: also
+    // through auto start-stop; before, a stopped engine let the colour run out and the car's own came back)
+    baseRefreshOk: () => carInUse(),
     log: log
 }, { group: config.features.group, offFirst: !config.features.liveColor });
+
+/* ------------------------------------------------------------------ brightness (0.7.4) */
+// Only the user's colours follow it; turn signal, blind spot and door warnings are always 100%.
+let night = false, dipped = null, dippedSince = 0;
+function levelNow() { return config.light.nightAuto && night ? config.light.night : config.light.day; }
+function setBaseLight(id, rgb) {
+    const lv = levelNow();
+    if (config.light.method === 'byte') lights.setBase(id, rgb, lv);
+    else lights.setBase(id, lv >= 100 ? rgb : rgb.map((v) => Math.max(v ? 1 : 0, Math.round(v * lv / 100))), 100);
+}
+// every saved colour again (start, brightness change, day / night)
+function applyBase(why) {
+    CABIN_KEYS.forEach((key) => CABIN[key].forEach((id) => setBaseLight(id, config.cabin[key])));
+    log('base colours ' + levelNow() + '% (' + config.light.method + ', ' + (night ? 'night' : 'day') + '): ' + why);
+}
+// dipped beam = night: on after 15 s, off after 60 s (tunnels, underpasses); the first sample counts at once
+function lightSample(v) {
+    const d = v && v.statusDippedBeam;
+    const on = d === 'EIN' ? true : d === 'AUS' ? false : null;
+    if (on === null || on === dipped) return;
+    const first = dipped === null;
+    dipped = on; dippedSince = Date.now();
+    log('dipped beam ' + (on ? 'on' : 'off'));
+    if (first) { night = on; if (lights.base.size) applyBase('first light sample'); push(); }
+}
+function nightTick() {
+    if (dipped === null || dipped === night) return;
+    if (Date.now() - dippedSince < (dipped ? 15000 : 60000)) return;
+    night = dipped; push();
+    if (config.light.nightAuto && config.light.day !== config.light.night && lights.base.size) applyBase(night ? 'night' : 'day');
+}
+function setBrightness(m) {
+    const before = JSON.stringify(config.light);
+    if (m.day !== undefined) config.light.day = cleanLevel(m.day, config.light.day);
+    if (m.night !== undefined) config.light.night = cleanLevel(m.night, config.light.night);
+    if (typeof m.nightAuto === 'boolean') config.light.nightAuto = m.nightAuto;
+    if (m.method === 'rgb' || m.method === 'byte') config.light.method = m.method;
+    if (JSON.stringify(config.light) === before) return;
+    if (!saveConfig()) { result('brightness save failed'); return; }
+    if (lights.base.size) applyBase('setting');
+    push();
+}
+// parked, driver door top (ID 14): amber 100 / 40 / 10% by the brightness byte, then by scaling the colour
+async function brightnessTest() {
+    const A = [254, 90, 0];
+    for (const method of ['byte', 'rgb']) {
+        for (const lv of [100, 40, 10]) {
+            if (stopFlag) break;
+            now = (method === 'byte' ? 'A) 밝기 값 ' : 'B) 색 값 ') + lv + '%'; push();
+            await set(14, A, 0, false).catch(() => {});
+            const rgb = method === 'rgb' ? A.map((v) => Math.round(v * lv / 100)) : A;
+            const r = await set(14, rgb, 5, true, method === 'byte' ? lv : 100);
+            result('bright ' + method + ' ' + lv + '%: ' + r.text);
+            for (let t = 0; t < 2500 && !stopFlag; t += 100) await sleep(100);
+        }
+    }
+    await set(14, A, 0, false).catch(() => {});
+    result('brightness test ' + (stopFlag ? 'stopped' : 'done') + ': did A) dim like B)? pick 밝기 값 or 색 값 on the 밝기 page');
+}
 
 // User colours: the base under every special function. Waits until the lights show them (for the centre app).
 async function applyCabin(colors) {
@@ -305,7 +384,7 @@ async function applyCabin(colors) {
     Object.assign(config.cabin, colors);
     if (!saveConfig()) { config.cabin = before; result('Cabin: config save failed'); return false; }
     const ids = [];
-    Object.keys(colors).forEach((key) => CABIN[key].forEach((id) => { lights.setBase(id, colors[key]); ids.push(id); }));
+    Object.keys(colors).forEach((key) => CABIN[key].forEach((id) => { setBaseLight(id, colors[key]); ids.push(id); }));
     const t0 = Date.now();
     const r = await lights.settle(ids, 20000);
     result('Cabin: ' + r.ok + '/' + r.total + ' OK (' + (Date.now() - t0) + ' ms)');
@@ -623,20 +702,27 @@ const lca = new LaneChangeLights({
 });
 // Only read the mirror state while a fresh engine-running sample is present.
 let engineRpmAt = null, engineRpm = 0;
+let lastRunAt = 0;
 function engineSample(value) {
     const raw = value && value.actualValueRPMEngineCrankshaft;
     engineRpm = typeof raw === 'number' && raw > 0 && raw < 65535 ? raw * 0.25 : 0;
     engineRpmAt = engineRpm > 0 ? Date.now() : null;
+    if (engineRpm > 0) lastRunAt = Date.now();
 }
 let fakeEngine = false;   // test stand-in only (KER_AMBIENT_FAKE)
 function engineRunning() {
     if (process.env.KER_AMBIENT_FAKE && fakeEngine) return true;
     return engineRpmAt !== null && engineRpm > 0 && Date.now() - engineRpmAt < 2500;
 }
+// 0.7.4: engine running, or stopped by auto start-stop: ran in the last 5 min and not in P
+function carInUse() {
+    if (engineRunning()) return true;
+    return !!lastRunAt && Date.now() - lastRunAt < 300000 && gearPos !== 'P';
+}
 // D347 reads share the serial link with the light writes: they go in when no light waits, else at most every 1.2 s.
 const lcaReader = new BdcLcaReader({
     now: Date.now,
-    wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && engineRunning(),
+    wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && carInUse(),
     canRead: () => !task && lights.readAllowed(),
     read: () => { lights.markRead(); return tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, () => !task && !stopFlag); },
     publish: sides => lca.receiveSides(sides, 'BDC D347'),
@@ -693,10 +779,17 @@ function gearSample(v) {
     const pos = typeof raw === 'number' ? names[raw] : typeof raw === 'string' ? (['P', 'R', 'N', 'D'].indexOf(raw) >= 0 ? raw : null) : null;
     if (pos && pos !== gearPos) { gearPos = pos; log('gear ' + pos); push(); }
 }
-function pdcAllowed() { return engineRunning() && gearPos !== 'P'; }
+function pdcAllowed() { return carInUse() && gearPos !== 'P'; }
 pdc.enable(config.features.pdc);
 lca.enable(config.features.lca);
-setInterval(() => { lca.tick(); pdc.setAllowed(pdcAllowed()); pdc.tick(); doorTick(); lcaReader.tick(); }, 150);
+// 0.7.4: the saved colours go on by themselves the first time the engine runs after the service starts
+let baseStarted = false;
+function autoApplyTick() {
+    if (baseStarted || !config.features.autoApply || task || !tasu || !avail || !engineRunning()) return;
+    baseStarted = true;
+    if (!lights.base.size) applyBase('engine running, saved colours');
+}
+setInterval(() => { lca.tick(); pdc.setAllowed(pdcAllowed()); pdc.tick(); doorTick(); lcaReader.tick(); nightTick(); autoApplyTick(); }, 150);
 // the user's colours are refreshed by the light manager (lights.js) before their 254 s hold ends
 setInterval(() => lights.kick(), 1000);
 
@@ -709,7 +802,8 @@ function status() {
         answered: Array.from(answered).sort((a, b) => a - b),
         turn: { enabled: turnEnabled, dir: turnDir },
         pdc: Object.assign({}, pdc.status(), { allowed: pdcAllowed(), engineRunning: engineRunning(), gear: gearPos }),
-        lca: Object.assign({}, lca.status(), { diagnostic: lcaReader.status(), engineRunning: engineRunning() }),
+        lca: Object.assign({}, lca.status(), { diagnostic: lcaReader.status(), engineRunning: carInUse() }),
+        brightness: { level: levelNow(), night: night, dipped: dipped },
         door: { enabled:config.features.door, available:doorAvailable, open:doorOpen },
         lights: lights.status(),
         zoneTest: lastZoneTest,
@@ -719,7 +813,8 @@ function status() {
             slots: config.slots.map((s) => s.slice()),
             cabin: config.cabin,
             scenes: config.scenes,
-            features: config.features
+            features: config.features,
+            light: config.light
         }
     };
 }
@@ -778,6 +873,10 @@ function command(m) {
     else if (m.cmd === 'liveColor' && typeof m.on === 'boolean') setFeature('liveColor', m.on);
     else if (m.cmd === 'blinkMode' && (m.mode === 'off' || m.mode === 'dim')) setFeature('blink', m.mode);
     else if (m.cmd === 'blinkTest') run('blink test', blinkTest);
+    else if (m.cmd === 'brightness') setBrightness(m);
+    else if (m.cmd === 'brightTest') run('brightness test', brightnessTest);
+    else if (m.cmd === 'autoApply' && typeof m.on === 'boolean') setFeature('autoApply', m.on);
+    else if (m.cmd === 'fakeLight' && process.env.KER_AMBIENT_FAKE) lightSample(m.v);
     else if (m.cmd === 'decide') run('decision tests', decisionTests);
     else if (m.cmd === 'stop') {
         // "조명 원복": every light back to the car's own colour now. The feature switches stay as they are
@@ -824,8 +923,9 @@ connect().then(() => {
         { id: 'de.bmw.body.Light', tag: 'Light', names: { Indicators: onIndicators } },
         { id: 'de.bmw.infotainment.vehicle.CDS', tag: 'LCA engine', generateFirst: true,
             available: on => { if (!on) engineSample(null); },
-            pollMs: 1000, wanted: () => lca.enabled || pdc.enabled || lights.base.size > 0,
+            pollMs: 1000, wanted: () => lca.enabled || pdc.enabled || lights.base.size > 0 || config.features.autoApply,
             names: { statusEngineSpeed2: engineSample } },
+        { id: 'de.bmw.infotainment.vehicle.Vehicle2', tag: 'Headlights', generateFirst: true, names: { statusLightStatus: lightSample } },
         { id: 'de.bmw.powertrain.Powertrain', tag: 'Gear', generateFirst: true, names: { dataDisplayGearboxSecure: gearSample } },
         { id: 'de.bmw.dass.ParkDistanceInformation', tag: 'PDC', generateFirst: true, names: {
             FrontDistanceNotificationPDC2: v => pdc.receive('front', v),
