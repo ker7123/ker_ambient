@@ -87,7 +87,7 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     // settings kept
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'config.json'), 'utf8'));
     assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte', low: 0 });
-    assert.equal(saved.rev, 2);
+    assert.equal(saved.rev, 3);
     console.log('PASS: auto colours at engine start, brightness by colour and by byte, night with the dipped beam, warnings 100%');
     child.kill('SIGTERM');
 })().catch(e => { console.error(e); child.kill('SIGKILL'); process.exitCode = 1; });

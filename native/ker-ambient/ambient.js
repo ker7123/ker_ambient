@@ -37,7 +37,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.7';
+const VERSION = '0.7.8';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -96,7 +96,7 @@ const config = {
     slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
     cabin: {},
     scenes: [null, null, null],
-    rev: 2,   // 0.7.6: config written by 0.7.6 or later (older ones move to blink 'level' and method 'byte' once)
+    rev: 3,   // 0.7.6: rev 2 (older ones move to blink 'level' and method 'byte' once); 0.7.8: rev 3 (blink back to 'level' once)
     features: { pdc: false, lca: false, door: false, group: false, liveColor: false, blink: 'level', autoApply: true },
     // 0.7.4: brightness of the user's colours only, in %. method 'rgb' scales the colour, 'byte' sends the
     // command's brightness byte (car test decides which works)
@@ -150,7 +150,10 @@ function loadConfig() {
                 config.light.low = LOWS.indexOf(raw.light.low) >= 0 ? raw.light.low : 10;
             }
             // 0.7.6: the car took the brightness byte (test 2026-12-14): older configs move to it once
-            if (raw.rev !== 2) { config.features.blink = 'level'; config.light.method = 'byte'; migrated = true; }
+            if (raw.rev !== 2 && raw.rev !== 3) { config.features.blink = 'level'; config.light.method = 'byte'; migrated = true; }
+            // 0.7.8: the car test 2026-12-14 picked 'level' (the left button) as the only clearly visible blink;
+            // the buttons were tried in turn and 'dim' was left saved, so a rev 2 config goes back to 'level' once
+            else if (raw.rev === 2) { config.features.blink = 'level'; migrated = true; }
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
                     const scene = cabinColors(raw.scenes[idx]);
@@ -174,7 +177,7 @@ function saveConfig() {
     }
 }
 loadConfig();
-if (migrated) { saveConfig(); log('config moved to 0.7.6: blink by brightness byte, brightness by byte'); }
+if (migrated) { saveConfig(); log('config moved to rev ' + config.rev + ': blink ' + config.features.blink + ', brightness by ' + config.light.method); }
 
 /* ------------------------------------------------------------------ the transport */
 let link = null, linkState = 'starting', avail = false;

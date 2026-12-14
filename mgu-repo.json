@@ -5,7 +5,7 @@
       "id": "ker-ambient",
       "kind": "tool",
       "title": "Ambient light (ker7123)",
-      "version": "0.7.7",
+      "version": "0.7.8",
       "path": "native/ker-ambient",
       "mguHmi": [
         "ID7"
@@ -41,7 +41,7 @@
       ],
       "uninstallable": true,
       "requires": {
-        "ker-ambient": "0.7.7",
+        "ker-ambient": "0.7.8",
         "app-privacy": "1.0.0"
       }
     },

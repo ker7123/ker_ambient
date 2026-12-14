@@ -16,6 +16,11 @@ const IDS = Array.from({ length: 18 }, (v, i) => i + 1);
 const GROUP0 = IDS.filter((id) => id !== 7 && id !== 18);          // ID 0 = all of these at once (car-checked)
 const BASE_REFRESH_MS = 180000;                                    // base is sent with a 254 s hold
 const SPECIAL_MARGIN_MS = 1200;                                    // refresh a short hold this long before it ends
+// 0.7.8: after turn signal off the light sometimes stayed in the car's own colour. A new colour is sent as
+// off + on; the on right behind the off seems to be lost now and then. So: a short gap after the off, and the
+// same colour once more a little later (ambient_config sends every still colour twice, 0.7 s apart).
+const OFF_GAP_MS = 250;
+const CONFIRM_MS = 700;
 
 function same(a, b) { return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
 // 0.7.4: the brightness byte of the BDC command (100 = full); only the base can be lower
@@ -31,6 +36,7 @@ class Lights {
         this.base = new Map();                  // id -> {rgb, level} (user colour applied in this session)
         this.shown = new Map();                 // id -> {on, rgb, hold, at} as last sent successfully
         this.failAt = new Map();                // id -> time of the last failed write (back off 3 s)
+        this.confirmAt = new Map();             // id -> time to send the same colour once more (0.7.8)
         this.busy = false;
         this.paused = false;
         this.lastWriteEnd = 0;
@@ -84,6 +90,8 @@ class Lights {
         if (fail && now - fail < 3000) return null;
         if (!d.on) return s && s.on ? d : null;                        // give the light back to the car
         if (!s || !s.on || !same(s.rgb, d.rgb) || lvl(s) !== lvl(d)) return d;
+        const c = this.confirmAt.get(id);
+        if (c !== undefined && now >= c) return Object.assign({}, d, { confirm: true });
         if (d.owner === 'base') return now - s.at >= BASE_REFRESH_MS && this.io.baseRefreshOk() ? d : null;
         return now - s.at >= d.hold * 1000 - SPECIAL_MARGIN_MS ? d : null;
     }
@@ -143,13 +151,17 @@ class Lights {
     async send(target, d, ids) {
         const s = target ? this.shown.get(target) : null;
         // 0.7.6: only a new colour needs the light off first; a new brightness byte is taken while it stays on
-        if (this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb)) {
+        const recolour = this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb);
+        if (recolour) {
             await this.io.write(target, d.rgb, 0, false);
+            await new Promise((res) => setTimeout(res, OFF_GAP_MS));
         }
         const t0 = this.now();
         const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on, d.on ? lvl(d) : 100);   // off: as car-tested (colour ignored)
         const at = this.now();
         // every turn-signal command, to compare its timing with the car's blink (video) afterwards
+        // 0.7.8: a colour change back to the user's colour (after turn, blind spot, PDC, door) and its repeat
+        if (d.owner === 'base' && target && (recolour || d.confirm)) this.io.log('base ID ' + target + ' ' + d.rgb.join(',') + ' L' + lvl(d) + (d.confirm ? ' again' : ' after ' + (s && s.rgb ? s.rgb.join(',') : '?')) + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
         if (d.owner === 'turn' && this.opt.logTurn) this.io.log('turn cmd ID ' + target + ' ' + (d.on ? 'on ' + d.rgb.join(',') + ' L' + lvl(d) : 'off') + ' ' + (r.ok ? 'ok' : 'FAILED') + ' ' + (at - t0) + ' ms');
         this.stats.lastMs = r.ms || 0;
         if (r.ok) {
@@ -157,6 +169,9 @@ class Lights {
             if (target === 0) this.stats.group++;
             ids.forEach((id) => {
                 this.failAt.delete(id);
+                if (d.confirm) this.confirmAt.delete(id);
+                else if (recolour && d.owner === 'base') { this.confirmAt.set(id, at + CONFIRM_MS); setTimeout(() => this.kick(), CONFIRM_MS + 20); }
+                else if (!d.on || d.owner !== 'base') this.confirmAt.delete(id);
                 if (d.on) this.shown.set(id, { on: true, rgb: d.rgb.slice(), level: lvl(d), hold: d.hold, at: at });
                 else this.shown.delete(id);
             });
