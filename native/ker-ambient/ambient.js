@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.7.6: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.8.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
@@ -27,6 +27,7 @@
 //                | {"cmd":"brightness", day?, night?, nightAuto?, method?:"rgb"|"byte", low?:1|5|10|20} | {"cmd":"brightTest"}
 //                | {"cmd":"blinkMode", mode:"level"|"dim"|"off"}
 //                | {"cmd":"autoApply", on:true|false}
+//                | {"cmd":"testSelect", ids:[...]} (kept in config.json) | {"cmd":"testRun", ids?:[...]} (0.8.0 test menu)
 //   service -> app {"ev":"status", version, link, session, did, task, now, lines, answered, turn, config}
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net');
@@ -37,7 +38,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.7.8';
+const VERSION = '0.8.0';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -101,7 +102,8 @@ const config = {
     // 0.7.4: brightness of the user's colours only, in %. method 'rgb' scales the colour, 'byte' sends the
     // command's brightness byte (car test decides which works)
     // 0.7.6: low = the dark half of a warning blink (turn, blind spot) by the brightness byte, in %
-    light: { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 }
+    light: { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 },
+    tests: []   // 0.8.0: the tests picked in the centre app's 테스트 tab, in the order picked
 };
 const LOWS = [0, 1, 5, 10, 20];   // 0.7.7: 0 = dark with the light still on (if the car keeps it ours)
 const LEVELS = [10, 25, 40, 60, 80, 100];
@@ -154,6 +156,7 @@ function loadConfig() {
             // 0.7.8: the car test 2026-12-14 picked 'level' (the left button) as the only clearly visible blink;
             // the buttons were tried in turn and 'dim' was left saved, so a rev 2 config goes back to 'level' once
             else if (raw.rev === 2) { config.features.blink = 'level'; migrated = true; }
+            if (Array.isArray(raw.tests)) config.tests = raw.tests.filter((t) => typeof t === 'string' && t.length < 40).slice(0, 40);
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
                     const scene = cabinColors(raw.scenes[idx]);
@@ -670,6 +673,163 @@ async function blinkTest() {
     result('blink test ' + (stopFlag ? 'stopped' : 'done') + ': pick 끄기(1) or 1%(2) on the 특수 기능 page');
 }
 
+/* ------------------------------------------------------------------ 0.8.0 test menu */
+// One test = one thing to watch, on the driver door top (ID 14) unless named, parked. The centre app's 테스트 tab
+// lists them by kind; the user picks some (kept in config.tests) and {"cmd":"testRun"} runs the picked ones in order,
+// 2 s apart. Each test writes its own line to results.txt ("test <id>: ...") and its last result is in the status.
+// Replaces the bundled 차량 결정 시험 (decide) and 추가 시험 (brightTest) buttons; those commands still work.
+const T_ID = 14, T_AMBER = [254, 90, 0], T_BLUE = [0, 32, 254], T_BLACK = [0, 0, 0], T_HALF = 320;
+async function tWait(ms) { for (let t = 0; t < ms && !stopFlag; t += 100) await sleep(Math.min(100, ms - t)); }
+async function tOff(id) { await set(id === undefined ? T_ID : id, T_AMBER, 0, false).catch(() => {}); }
+async function tStep(label, rgb, lv, ms) {
+    if (stopFlag) return null;
+    now = label; push();
+    const r = await set(T_ID, rgb, 10, true, lv);
+    log('test step ' + label + ': ' + r.text + ' ' + r.ms + ' ms');
+    await tWait(ms);
+    return r;
+}
+function spread(a) {
+    if (!a.length) return '-';
+    const s = a.slice().sort((x, y) => x - y);
+    return 'median ' + s[s.length >> 1] + ', max ' + s[s.length - 1];
+}
+// halves on a fixed 320 ms clock (as the turn signal): how late each command was done
+async function tBlinkFixed(label, n, bright, dark) {
+    now = label; push();
+    const t0 = Date.now(), late = [];
+    for (let i = 0; i < n * 2 && !stopFlag; i++) {
+        const at = t0 + i * T_HALF;
+        await sleep(Math.max(0, at - Date.now()));
+        if (i % 2) await dark(); else await bright();
+        late.push(Date.now() - at);
+    }
+    return 'done after its time: ' + spread(late) + ' ms (half = ' + T_HALF + ' ms)';
+}
+const tBright = (lv) => () => set(T_ID, T_AMBER, 2, true, lv);
+async function tBlinkPrep() { await tOff(); await tWait(300); }
+async function tRestore(twice) {
+    await tOff(); await tWait(250);
+    await tStep('기준: 파랑 100% (내 색 대신)', T_BLUE, 100, 2000);
+    await tOff(); await tWait(250);
+    const s = await tBlinkFixed('주황 깜빡임 3번 (밝기 값)', 3, tBright(100), tBright(config.light.low));
+    await tOff(); await tWait(250);
+    now = '파랑으로 복귀' + (twice ? ' (0.7초 뒤 한 번 더)' : ' (한 번)'); push();
+    const r1 = await set(T_ID, T_BLUE, 10, true, 100);
+    let r2 = null;
+    if (twice) { await tWait(700); r2 = await set(T_ID, T_BLUE, 10, true, 100); }
+    now = '보기: 파랑으로 남는지, 순정 색이 끼어드는지'; push();
+    await tWait(5000);
+    return 'blink ' + s + '; back ' + r1.text + ' ' + r1.ms + ' ms' + (r2 ? ', again ' + r2.text + ' ' + r2.ms + ' ms' : '') + ' - blue stayed?';
+}
+const TESTS = {
+    blinkLevel: async () => { await tBlinkPrep(); return tBlinkFixed('밝기 값 100↔' + config.light.low + '% · 0.64초 박자 8번', 8, tBright(100), tBright(config.light.low)); },
+    // the new way: the next command goes out as soon as the BDC answered the last one (never before 320 ms)
+    blinkPaced: async () => {
+        await tBlinkPrep();
+        now = '밝기 값 100↔' + config.light.low + '% · 응답 오면 다음 명령 16번'; push();
+        const halves = [], reply = [];
+        for (let i = 0; i < 16 && !stopFlag; i++) {
+            const h0 = Date.now();
+            const r = await set(T_ID, T_AMBER, 2, true, i % 2 ? config.light.low : 100);
+            reply.push(r.ms);
+            const took = Date.now() - h0;
+            if (took < T_HALF) await sleep(T_HALF - took);
+            halves.push(Math.max(took, T_HALF));
+        }
+        return 'reply ' + spread(reply) + ' ms; half ' + spread(halves) + ' ms (car 320)';
+    },
+    blinkZero: async () => { await tBlinkPrep(); return tBlinkFixed('밝기 값 100↔0% · 8번', 8, tBright(100), tBright(0)); },
+    blinkOff: async () => { await tBlinkPrep(); return tBlinkFixed('켜기 / 끄기 · 8번', 8, tBright(100), () => set(T_ID, T_AMBER, 0, false)); },
+    blinkDim: async () => {
+        await tBlinkPrep();
+        return tBlinkFixed('끄고 1% 색 · 8번', 8, tBright(100), async () => { await set(T_ID, T_AMBER, 0, false); await set(T_ID, dim(T_AMBER, 1), 2, true); });
+    },
+    colorLive: async () => {
+        await tOff(); await tWait(300);
+        await tStep('주황 100%', T_AMBER, 100, 2500);
+        const r = await tStep('끄지 않고 파랑 (파랑? 주황 그대로?)', T_BLUE, 100, 4000);
+        return 'blue while on: ' + (r ? r.text : '-') + ' - blue or still amber?';
+    },
+    colorTwice: async () => {
+        await tOff(); await tWait(300);
+        await tStep('주황 100%', T_AMBER, 100, 2500);
+        await tStep('끄지 않고 파랑', T_BLUE, 100, 700);
+        const r = await tStep('파랑 한 번 더 (0.7초 뒤)', T_BLUE, 100, 4000);
+        return 'blue twice: ' + (r ? r.text : '-') + ' - blue after the 2nd?';
+    },
+    colorOffFirst: async () => {
+        await tOff(); await tWait(300);
+        await tStep('주황 100%', T_AMBER, 100, 2500);
+        now = '끄기 → 0.25초 → 파랑'; push();
+        await tOff(); await tWait(250);
+        const r = await tStep('파랑 (끈 뒤)', T_BLUE, 100, 4000);
+        return 'blue after off: ' + (r ? r.text : '-') + ' - car colour in the gap?';
+    },
+    brightSteps: async () => {
+        await tOff(); await tWait(300);
+        for (const lv of [100, 10, 5, 1, 0]) await tStep('주황 ' + lv + '% (켠 채로)', T_AMBER, lv, 2000);
+        return '100/10/5/1/0% - which were visible, any car colour?';
+    },
+    brightBlack: async () => {
+        await tOff(); await tWait(300);
+        await tStep('주황 100%', T_AMBER, 100, 2000);
+        await tStep('검정 0% (켠 채로)', T_BLACK, 0, 3000);
+        await tStep('주황 100%', T_AMBER, 100, 2000);
+        return 'black 0% - dark or car colour?';
+    },
+    restoreOnce: () => tRestore(false),
+    restoreTwice: () => tRestore(true),
+    allBus1: async () => {
+        IDS.forEach((id) => touched.add(id));
+        await tStep('ID 0 전체 파랑 · 버스 1', T_BLUE, 100, 0);
+        await set(0, T_BLUE, 10, true, 100, [0xDA, 0x5E]).catch(() => {});
+        await tWait(4000);
+        await set(0, T_BLUE, 0, false, 0, [0xDA, 0x5E]).catch(() => {});
+        return 'ID 0 bus 1 - which lights went blue?';
+    },
+    allBus2: async () => {
+        IDS.forEach((id) => touched.add(id));
+        now = 'ID 0 전체 파랑 · 버스 1 + 버스 2 (뒷좌석 발밑?)'; push();
+        await set(0, T_BLUE, 10, true, 100, [0xDA, 0x5E]).catch(() => {});
+        const r = await set(0, T_BLUE, 10, true, 100, [0xE3, 0xD1]).catch((e) => ({ text: String(e.message || e) }));
+        await tWait(4000);
+        await set(0, T_BLUE, 0, false, 0, [0xDA, 0x5E]).catch(() => {});
+        await set(0, T_BLUE, 0, false, 0, [0xE3, 0xD1]).catch(() => {});
+        return 'bus 2: ' + r.text + ' - rear footwells (7, 18) blue too?';
+    },
+    probe: async () => { await probe(); return 'see the lines above'; },
+    zones: async () => {
+        for (const key of CABIN_KEYS) { if (stopFlag) break; now = '영역 점등: ' + key; push(); await testCabinZone(key); }
+        return '9 zones in turn' + (lastZoneTest ? ', last ' + lastZoneTest.ok + '/' + lastZoneTest.total : '');
+    },
+    speed: async () => { await speed(T_ID, 20); return 'see the speed line'; }
+};
+let testRun = null;
+const testResults = {};
+function selectTests(ids) {
+    config.tests = (Array.isArray(ids) ? ids : []).filter((t, i, a) => TESTS[t] && a.indexOf(t) === i).slice(0, 40);
+    saveConfig(); push();
+}
+function runTests(ids) {
+    const list = (Array.isArray(ids) ? ids : config.tests).filter((t) => TESTS[t]);
+    if (!list.length) { result('test menu: nothing picked'); return; }
+    run('tests', async () => {
+        for (let i = 0; i < list.length && !stopFlag; i++) {
+            testRun = { idx: i, total: list.length, id: list[i] }; push();
+            const t0 = Date.now();
+            let text;
+            try { text = (await TESTS[list[i]]()) || 'done'; } catch (e) { text = 'failed: ' + (e && e.message || e); }
+            await tOff();
+            if (stopFlag) text += ' (stopped)';
+            testResults[list[i]] = { text: text, at: Date.now() };
+            result('test ' + list[i] + ': ' + text + ' (' + Math.round((Date.now() - t0) / 1000) + ' s)');
+            if (i < list.length - 1) await tWait(2000);
+        }
+        testRun = null;
+    });
+}
+
 async function probe() {
     const s = await req(0x22, [0xF1, 0x86]).catch((e) => ({ text: String(e.message || e) }));
     result('BDC session read: ' + s.text + (s.ok ? ' (' + hexs(s.uds.slice(3)) + ')' : ''));
@@ -865,13 +1025,15 @@ function status() {
         lights: lights.status(),
         zoneTest: lastZoneTest,
         sceneResult: sceneResult,
+        tests: { run: testRun, results: testResults },
         config: {
             zones: { upper: config.zones.upper.slice(), lower: config.zones.lower.slice() },
             slots: config.slots.map((s) => s.slice()),
             cabin: config.cabin,
             scenes: config.scenes,
             features: config.features,
-            light: config.light
+            light: config.light,
+            tests: config.tests
         }
     };
 }
@@ -935,6 +1097,8 @@ function command(m) {
     else if (m.cmd === 'autoApply' && typeof m.on === 'boolean') setFeature('autoApply', m.on);
     else if (m.cmd === 'fakeLight' && process.env.KER_AMBIENT_FAKE) lightSample(m.v);
     else if (m.cmd === 'decide') run('decision tests', decisionTests);
+    else if (m.cmd === 'testSelect') selectTests(m.ids);
+    else if (m.cmd === 'testRun') runTests(m.ids);
     else if (m.cmd === 'stop') {
         // "조명 원복": every light back to the car's own colour now. The feature switches stay as they are
         // (before 0.7.0 this also switched turn/PDC/LCA/door off for good).

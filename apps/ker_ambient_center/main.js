@@ -14,7 +14,30 @@ const UI = {
     neutral: '#3b3938', text: '#fff5e9', dim: '#c7b7ab', accent: '#e08003',
     sel: '#e08003', selText: '#21170e'
 };
-const TABS = ['색상 지정', '효과 설정', '특수 기능', '밝기', '설정'];
+const TABS = ['색상 지정', '효과 설정', '특수 기능', '밝기', '테스트', '설정'];
+const TEST_TAB = 4;
+// 0.4.0 테스트 tab: [kind, [[id, row text, short name for the picked list], ...]]; ids are the service's TESTS keys
+const TEST_KINDS = [
+    ['깜빡임', [['blinkLevel', '밝기 값 100↔낮은 쪽 · 0.64초 박자', '깜빡임 박자'],
+        ['blinkPaced', '밝기 값 · 응답 오면 다음 명령 (새 방식)', '깜빡임 응답식'],
+        ['blinkZero', '밝기 값 100↔0%', '깜빡임 100↔0%'],
+        ['blinkOff', '끄기 깜빡임 (켜기 / 끄기)', '끄기 깜빡임'],
+        ['blinkDim', '1% 색 깜빡임 (끄고 1%)', '1% 색 깜빡임']]],
+    ['색 바꾸기', [['colorLive', '켠 채로 새 색 (주황 → 파랑)', '켠 채로 새 색'],
+        ['colorTwice', '켠 채로 새 색 두 번 (0.7초 간격)', '새 색 두 번'],
+        ['colorOffFirst', '끈 뒤 새 색', '끈 뒤 새 색']]],
+    ['밝기 단계', [['brightSteps', '켠 채로 100 → 10 → 5 → 1 → 0%', '밝기 단계'],
+        ['brightBlack', '켠 채로 검정 0%', '검정 0%']]],
+    ['원래 색 복귀', [['restoreOnce', '깜빡임 뒤 한 번 복귀', '복귀 한 번'],
+        ['restoreTwice', '깜빡임 뒤 두 번 복귀 (0.7초 뒤 한 번 더)', '복귀 두 번']]],
+    ['전체 한 번에', [['allBus1', 'ID 0 전체 파랑 · 버스 1', '전체 버스 1'],
+        ['allBus2', 'ID 0 전체 파랑 · 버스 1 + 2 (뒷좌석 발밑)', '전체 버스 2']]],
+    ['기본 점검', [['probe', '연결 확인', '연결 확인'],
+        ['zones', '9개 영역 차례로 점등', '영역 점등'],
+        ['speed', '명령 속도 측정 (20번)', '명령 속도']]]
+];
+const TEST_NAME = {};
+TEST_KINDS.forEach(([, list]) => list.forEach(([id, , short]) => { TEST_NAME[id] = short; }));
 const LEVELS = [10, 25, 40, 60, 80, 100];
 const EFFECTS = ['솔리드', '페이드', '레인보우'];
 const CHANNELS = [['R', '#f47776'], ['G', '#81cc92'], ['B', '#7daaff']];
@@ -40,6 +63,7 @@ mgu.run({
         let flightSentAt = 0, flightId = null, seq = 0, deleteArm = null;
         let tab = 0, effect = 0, slot = 0, drag = null, digits = null;
         let selected = ['dash'];
+        let testKind = 0, testSel = null;   // testSel: picked list sent, until the service's status shows it
         const effectKeys = ['solid', 'fade', 'rainbow'];
         let lastMessage = '';
 
@@ -296,20 +320,70 @@ mgu.run({
             label(cv, '깜빡임 어두운 쪽', 572, 425, 25);
             [0, 1, 5, 10, 20].forEach((lv, i) => button(cv, 'low-' + lv, 760 + i * 54, 395, 50, 54, lv + '%',
                 light ? () => command({ cmd: 'brightness', low: lv }) : null, !!light && light.low === lv));
-            const testing = !!(status && status.task === 'brightness test');
-            button(cv, 'bright-test', 1040, 395, 130, 56, testing ? '시험 중' : '추가 시험',
-                ready() && !status.task ? () => command({ cmd: 'brightTest' }) : null);
-            // the running step gets the whole line (the button was too narrow for it)
-            if (testing && status.now) label(cv, '시험: ' + status.now, 572, 485, 21, UI.text);
-            else label(cv, '경고는 밝은 쪽 항상 100% · 밝기는 밝기 값으로 조절', 572, 485, 19, UI.dim);
+            label(cv, '경고는 밝은 쪽 항상 100% · 밝기는 밝기 값으로 조절', 572, 485, 19, UI.dim);
         }
         function toggle(cv, key, y, on, action) {
             cv.roundRect(1074, y - 20, 94, 40, 20, on ? UI.accent : UI.dark);
             cv.circle(on ? 1146 : 1096, y, 15, on ? UI.selText : action ? UI.text : '#a99b91');
             if (action) cv.target(1048, y - 28, 122, 56, action, key, 20);
         }
+        // 0.4.0 테스트 tab: kinds on the left, the kind's tests in the middle (tap = pick / unpick), the picked list
+        // and run / clear / stop on the right. The picked list is kept by the service (config.json).
+        function picked() {
+            const saved = ready() && status.config.tests || [];
+            if (testSel && testSel.join() === saved.join()) testSel = null;
+            return testSel || saved;
+        }
+        function pick(id) {
+            const list = picked().slice(), at = list.indexOf(id);
+            if (at >= 0) list.splice(at, 1); else list.push(id);
+            testSel = list;
+            command({ cmd: 'testSelect', ids: list });
+        }
+        function drawTests(cv, height) {
+            const list = picked(), run = ready() && status.tests && status.tests.run;
+            const results = ready() && status.tests && status.tests.results || {};
+            const running = !!(ready() && status.task === 'tests');
+            label(cv, '종류', 34, 60, 25);
+            TEST_KINDS.forEach(([name, tests], i) => {
+                const n = tests.filter(([id]) => list.includes(id)).length;
+                button(cv, 'kind-' + i, 34, 78 + i * 64, 440, 54, name + (n ? '   ·   ' + n + '개 선택' : ''), () => { testKind = i; }, testKind === i);
+            });
+            const [kindName, tests] = TEST_KINDS[testKind];
+            label(cv, kindName, 550, 60, 25);
+            label(cv, '운전석 도어 상단 · 주차 중 · 누르면 선택 / 해제', 1170, 60, 18, UI.dim, 'right');
+            tests.forEach(([id, text], i) => {
+                const on = list.includes(id), now = run && run.id === id;
+                button(cv, 'test-' + id, 550, 78 + i * 64, 620, 54, (on ? '✓  ' : '') + text + (now ? '   ·   진행 중' : ''),
+                    ready() ? () => pick(id) : null, on);
+            });
+            let y = 78 + tests.length * 64 + 26;
+            tests.forEach(([id, , short]) => {
+                const r = results[id];
+                if (!r || y > height - 10) return;
+                const t = short + ':  ' + r.text;
+                label(cv, t.length > 68 ? t.slice(0, 67) + '…' : t, 550, y, 17, UI.dim);
+                y += 26;
+            });
+            label(cv, '선택한 시험 ' + list.length + '개', 1241, 60, 25);
+            const shown = list.slice(0, 8);
+            shown.forEach((id, i) => {
+                const now = run && run.id === id;
+                label(cv, (i + 1) + '  ' + (TEST_NAME[id] || id) + (results[id] && !now ? '   ✓' : ''), 1241, 100 + i * 30, 20, now ? UI.accent : UI.text);
+            });
+            if (list.length > shown.length) label(cv, '… 외 ' + (list.length - shown.length) + '개', 1241, 100 + shown.length * 30, 18, UI.dim);
+            button(cv, 'test-run', 1241, height - 190, 326, 61, running ? '시험 중' : '선택한 시험 실행',
+                ready() && !status.task && list.length ? () => command({ cmd: 'testRun', ids: list }) : null, running);
+            button(cv, 'test-clear', 1241, height - 118, 157, 61, '선택 지우기',
+                ready() && list.length && !running ? () => { testSel = []; command({ cmd: 'testSelect', ids: [] }); } : null);
+            button(cv, 'test-stop', 1410, height - 118, 157, 61, '정지',
+                ready() && status.task ? () => command({ cmd: 'stop' }) : null);
+            const line = !ready() ? '조명 서비스 연결 대기' : run ? '진행 ' + (run.idx + 1) + '/' + run.total + ' · ' + (status.now || TEST_NAME[run.id] || run.id) :
+                status.lines && status.lines[0] || '';
+            if (line) label(cv, line.length > 40 ? line.slice(0, 39) + '…' : line, 1241, height - 25, 17, UI.dim);
+        }
         function drawSettings(cv) {
-            label(cv, '테스트 메뉴', 550, 60, 25);
+            label(cv, '설정', 550, 60, 25);
             const zone = selected[selected.length - 1];
             const test = status && status.zoneTest;
             const parking = status && status.pdc;
@@ -320,14 +394,11 @@ mgu.run({
                 rearLeftUpper: '2열 좌 상', rearLeftLower: '2열 좌 하',
                 rearRightUpper: '2열 우 상', rearRightLower: '2열 우 하'
             };
-            button(cv, 'probe', 550, 77, 298, 60, '연결 확인',
-                ready() && !status.task ? () => command({ cmd: 'probe' }) : null);
-            button(cv, 'stop', 870, 77, 300, 60, '조명 원복',
+            button(cv, 'stop', 550, 77, 298, 60, '조명 원복',
                 ready() ? () => { pending = {}; flight = null; flightId = null; drag = null; command({ cmd: 'stop' }); } : null);
-            button(cv, 'decide', 870, 151, 300, 60, status && status.task === 'decision tests' ? '결정 시험 중' : '차량 결정 시험',
-                ready() && !status.task ? () => command({ cmd: 'decide' }) : null);
-            button(cv, 'zone-test', 550, 151, 298, 60, zone ? zoneLabel[zone] + ' 점등' : '조명 영역 선택',
+            button(cv, 'zone-test', 870, 77, 300, 60, zone ? zoneLabel[zone] + ' 점등' : '조명 영역 선택',
                 ready() && parking && !status.task && zone ? () => command({ cmd: 'zoneTest', zone: zone }) : null);
+            label(cv, '시험은 테스트 탭에서 종류별로 골라 실행', 550, 180, 19, UI.dim);
             if (test) label(cv, 'BDC 응답  ' + zoneLabel[test.zone] + '   ' + test.ok + '/' + test.total +
                 '   ' + test.ms + ' ms', 550, 241, 19);
             label(cv, 'PDC 마지막 원시값', 550, 282, 22);
@@ -408,9 +479,12 @@ mgu.run({
             cv.fillRect(510, 0, 1, height, UI.dark);
             cv.fillRect(1206, 0, 1, height, UI.dark);
             G.frame(cv, UI, TABS, tab);
-            drawCar(cv, height);
-            [drawRgb, drawEffects, drawSpecial, drawBrightness, drawSettings][tab](cv);
-            drawPresets(cv, height);
+            if (tab === TEST_TAB) drawTests(cv, height);
+            else {
+                drawCar(cv, height);
+                [drawRgb, drawEffects, drawSpecial, drawBrightness, null, drawSettings][tab](cv);
+                drawPresets(cv, height);
+            }
             return ctx.ui.image('MAIN_GFX', cv);
         });
     }
