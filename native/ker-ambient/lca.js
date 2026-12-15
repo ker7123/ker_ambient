@@ -3,7 +3,8 @@
 
 const FRONT_UPPER = { left: 14, right: 3 };
 const SIDES = Object.keys(FRONT_UPPER);
-const AMBER = [224, 128, 3], RED = [254, 0, 0];
+// 0.8.1: a car in the blind spot is yellow (was 224,128,3, too close to the turn signal's 254,90,0)
+const YELLOW = [254, 190, 0], RED = [254, 0, 0];
 const FRESH_MS = 3000, FLASH_MS = 450, HOLD_SEC = 2, REFRESH_MS = 1300;
 const ACTIVE = [9, 11, 'FUNCTION_ACTIVE', 'FUNCTION_ACTIVE_REDUCED'];
 const NAMES = {
@@ -148,7 +149,7 @@ class LaneChangeLights {
                 if (last && last.blink === phase.blink && last.on === phase.on &&
                     last.anchor === phase.anchor && now - last.at < REFRESH_MS) continue;
                 this.applied.set(id, { blink: phase.blink, on: phase.on, anchor: phase.anchor, at: now });
-                const written = await this.io.write(id, phase.blink ? RED : AMBER, phase.on ? HOLD_SEC : 0, () => {
+                const written = await this.io.write(id, phase.blink ? RED : YELLOW, phase.on ? HOLD_SEC : 0, () => {
                     const live = this.enabled && this.current();
                     if (this.io.blocked() || !live || !live.sides[name]) return false;
                     const wanted = this.phase(live, name, Date.now());
@@ -161,4 +162,4 @@ class LaneChangeLights {
     }
 }
 
-module.exports = { LaneChangeLights: LaneChangeLights, FRONT_UPPER: FRONT_UPPER, decode: decode };
+module.exports = { LaneChangeLights: LaneChangeLights, YELLOW: YELLOW, FRONT_UPPER: FRONT_UPPER, decode: decode };

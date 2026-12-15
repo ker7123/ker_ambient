@@ -36,7 +36,7 @@
 const fs = require('fs'), path = require('path'), net = require('net');
 const { Tasu, hex, hexs } = require('./tasu');
 const { ParkingLights } = require('./pdc');
-const { LaneChangeLights, FRONT_UPPER } = require('./lca');
+const { LaneChangeLights, FRONT_UPPER, YELLOW } = require('./lca');
 const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
@@ -816,6 +816,12 @@ const TESTS = {
         await tOff(); await tWait(250);
         const r = await tStep('파랑 (끈 뒤)', T_BLUE, 100, 4000);
         return 'blue after off: ' + (r ? r.text : '-') + ' - car colour in the gap?';
+    },
+    // 0.8.1: which yellow is clearly not the turn signal's orange (and not greenish)?
+    lcaYellow: async () => {
+        const list = [['깜빡이 주황', T_AMBER], ['노랑 1 (지금 측후방)', YELLOW], ['노랑 2 (더 주황 쪽)', [254, 150, 0]], ['노랑 3 (더 초록 쪽)', [254, 230, 0]]];
+        for (const [name, rgb] of list) { if (stopFlag) break; await tOff(); await tWait(250); await tStep(name + ' ' + rgb.join(','), rgb, 100, 3000); }
+        return 'amber, yellow 1 / 2 / 3 - which one?';
     },
     brightSteps: async () => {
         await tOff(); await tWait(300);

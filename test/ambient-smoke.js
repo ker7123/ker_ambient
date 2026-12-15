@@ -155,19 +155,19 @@ async function test() {
     send({ cmd: 'blinkMode', mode: 'off' });
     await until(() => last(14) === 'FAKE BDC 14 ON ' + color(colors.frontLeftUpper), 'turn end restores the user colour');
 
-    // blind spot: amber, red blink with the same-side indicator (low phase 1%), back to the user colour
+    // blind spot: yellow, red blink with the same-side indicator (low phase 1%), back to the user colour
     start = logs.length;
     send({ cmd: 'turn', on: false });
     send({ cmd: 'lca', on: true });
     warn(1);
-    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'blind-spot amber');
+    await until(() => heard('FAKE BDC 3 ON 254,190,0', start), 'blind-spot amber');
     start = logs.length;
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'RECHTS_EIN' } });
     await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'same-side indicator: red');
     await until(() => heard('FAKE BDC 3 OFF', start), 'red blink dark half off');
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
     start = logs.length;
-    await until(() => heard('FAKE BDC 3 ON 224,128,3', start), 'indicator off: amber again');
+    await until(() => heard('FAKE BDC 3 ON 254,190,0', start), 'indicator off: amber again');
     warn(0);
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'warning clears to the user colour');
 
