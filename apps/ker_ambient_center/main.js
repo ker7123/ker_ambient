@@ -23,6 +23,11 @@ const TEST_KINDS = [
         ['blinkZero', '밝기 값 100↔0%', '깜빡임 100↔0%'],
         ['blinkOff', '끄기 깜빡임 (켜기 / 끄기)', '끄기 깜빡임'],
         ['blinkDim', '1% 색 깜빡임 (끄고 1%)', '1% 색 깜빡임']]],
+    ['문 열림 경고', [['doorFade', '앱 그라데이션 (2.5초 주기)', '앱 그라데이션'],
+        ['carDoorFL', '차 내장 경고 · 운전석 문', '내장 운전석'],
+        ['carDoorFR', '차 내장 경고 · 조수석 문', '내장 조수석'],
+        ['carDoorRL', '차 내장 경고 · 왼쪽 뒷문', '내장 왼쪽 뒤'],
+        ['carDoorRR', '차 내장 경고 · 오른쪽 뒷문', '내장 오른쪽 뒤']]],
     ['색 바꾸기', [['colorLive', '켠 채로 새 색 (주황 → 파랑)', '켠 채로 새 색'],
         ['colorTwice', '켠 채로 새 색 두 번 (0.7초 간격)', '새 색 두 번'],
         ['colorOffFirst', '끈 뒤 새 색', '끈 뒤 새 색']]],
@@ -347,11 +352,11 @@ mgu.run({
             label(cv, '종류', 34, 60, 25);
             TEST_KINDS.forEach(([name, tests], i) => {
                 const n = tests.filter(([id]) => list.includes(id)).length;
-                button(cv, 'kind-' + i, 34, 78 + i * 64, 440, 54, name + (n ? '   ·   ' + n + '개 선택' : ''), () => { testKind = i; }, testKind === i);
+                button(cv, 'kind-' + i, 34, 78 + i * 58, 440, 50, name + (n ? '   ·   ' + n + '개 선택' : ''), () => { testKind = i; }, testKind === i);
             });
             const [kindName, tests] = TEST_KINDS[testKind];
             label(cv, kindName, 550, 60, 25);
-            label(cv, '운전석 도어 상단 · 주차 중 · 누르면 선택 / 해제', 1170, 60, 18, UI.dim, 'right');
+            label(cv, (kindName === '문 열림 경고' ? 'P단에서만 · ' : '운전석 도어 상단 · 주차 중 · ') + '누르면 선택 / 해제', 1170, 60, 18, UI.dim, 'right');
             tests.forEach(([id, text], i) => {
                 const on = list.includes(id), now = run && run.id === id;
                 button(cv, 'test-' + id, 550, 78 + i * 64, 620, 54, (on ? '✓  ' : '') + text + (now ? '   ·   진행 중' : ''),

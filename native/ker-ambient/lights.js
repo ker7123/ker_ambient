@@ -14,7 +14,15 @@ const OWNERS = ['lca', 'door', 'turn', 'pdc', 'effect'];          // highest pri
 const RANK = { lca: 0, door: 1, turn: 2, pdc: 3, effect: 4, base: 5, off: 6 };
 const IDS = Array.from({ length: 18 }, (v, i) => i + 1);
 const GROUP0 = IDS.filter((id) => id !== 7 && id !== 18);          // ID 0 = all of these at once (car-checked)
-const BASE_REFRESH_MS = 180000;                                    // base is sent with a 254 s hold
+// 0.8.1: the base (254 s hold) is sent again every 40 s, one light at a time, not every 180 s: a light the car took
+// back (or a write that was answered but not taken) is ours again soon. Not while the turn signal blinks, unless the
+// hold is about to run out.
+const BASE_REFRESH_MS = 40000;
+const BASE_REFRESH_LATEST_MS = 200000;
+const BASE_REFRESH_GAP_MS = 1500;
+const EXPIRY_MS = 2500;                                            // a warning colour this close to its end goes first
+const FRONT_TOP = [3, 14];                                         // the lights in the driver's view: first after a resync
+const URGENT = 1.5;                                                // rank between door and turn
 const SPECIAL_MARGIN_MS = 1200;                                    // refresh a short hold this long before it ends
 // 0.7.8: after turn signal off the light sometimes stayed in the car's own colour. A new colour is sent as
 // off + on; the on right behind the off seems to be lost now and then. So: a short gap after the off, and the
@@ -37,6 +45,8 @@ class Lights {
         this.shown = new Map();                 // id -> {on, rgb, hold, at} as last sent successfully
         this.failAt = new Map();                // id -> time of the last failed write (back off 3 s)
         this.confirmAt = new Map();             // id -> time to send the same colour once more (0.7.8)
+        this.resend = new Set();                // ids to send again as they are (0.8.1, resync)
+        this.lastRefresh = -Infinity;
         this.busy = false;
         this.paused = false;
         this.lastWriteEnd = 0;
@@ -81,7 +91,17 @@ class Lights {
     // something else (a test) changed these lights: send their wanted state again
     invalidate(ids) { (ids || IDS).forEach((id) => this.shown.set(id, { on: true, rgb: [-1, -1, -1], hold: 0, at: 0 })); this.kick(); }
     // forget what was sent (e.g. after the car's own reset): only lights that something wants are sent again
-    forget() { this.shown.clear(); }
+    forget() { this.shown.clear(); this.resend.clear(); }
+    // 0.8.1: the BDC was silent, or the engine started again: it may have given our lights back to the car without
+    // a word. Every light we hold is sent once more as it is (same colour: no off, so nothing flickers if it was kept).
+    resync(why) {
+        let n = 0;
+        this.shown.forEach((s, id) => { if (s.on) { this.resend.add(id); n++; } });
+        this.failAt.clear();
+        if (n) this.io.log('lights sent again (' + n + '): ' + why);
+        this.kick();
+    }
+    shows(id, rgb, level) { const s = this.shown.get(id); return !!s && s.on && same(s.rgb, rgb) && (level === undefined || lvl(s) === level); }
 
     /* ------------------------------------------------ what needs sending */
     need(id, now) {
@@ -89,10 +109,22 @@ class Lights {
         const fail = this.failAt.get(id);
         if (fail && now - fail < 3000) return null;
         if (!d.on) return s && s.on ? d : null;                        // give the light back to the car
-        if (!s || !s.on || !same(s.rgb, d.rgb) || lvl(s) !== lvl(d)) return d;
+        if (!s || !s.on || !same(s.rgb, d.rgb) || lvl(s) !== lvl(d)) {
+            // 0.8.1: a warning colour nobody wants any more must be replaced before its short hold ends, else the car's
+            // own colour comes up (a blind spot light on one side waited behind the turn signal on the other)
+            if (s && s.on && s.hold < 60 && d.owner === 'base' && now >= s.at + s.hold * 1000 - EXPIRY_MS) return Object.assign({}, d, { rank: URGENT });
+            return d;
+        }
         const c = this.confirmAt.get(id);
         if (c !== undefined && now >= c) return Object.assign({}, d, { confirm: true });
-        if (d.owner === 'base') return now - s.at >= BASE_REFRESH_MS && this.io.baseRefreshOk() ? d : null;
+        if (this.resend.has(id) && (d.owner !== 'base' || this.io.baseRefreshOk())) return Object.assign({}, d, { again: true, rank: FRONT_TOP.indexOf(id) >= 0 ? Math.min(d.rank, URGENT) : d.rank });
+        if (d.owner === 'base') {
+            const age = now - s.at;
+            if (age < BASE_REFRESH_MS || !this.io.baseRefreshOk()) return null;
+            if (age < BASE_REFRESH_LATEST_MS && (this.layers.turn.size || now - this.lastRefresh < BASE_REFRESH_GAP_MS)) return null;
+            // about to run out: before everything but a blind spot warning (an open door's fade keeps the link busy for minutes)
+            return Object.assign({}, d, age < BASE_REFRESH_LATEST_MS ? { refresh: true } : { refresh: true, rank: 0.5 });
+        }
         return now - s.at >= d.hold * 1000 - SPECIAL_MARGIN_MS ? d : null;
     }
     pending(now) {
@@ -154,8 +186,10 @@ class Lights {
         const recolour = this.opt.offFirst && d.on && s && s.on && !same(s.rgb, d.rgb);
         if (recolour) {
             await this.io.write(target, d.rgb, 0, false);
-            await new Promise((res) => setTimeout(res, OFF_GAP_MS));
+            // 0.8.1: no gap before a warning colour: it is sent again and again anyway, so a lost one does not matter
+            if (d.owner === 'base') await new Promise((res) => setTimeout(res, OFF_GAP_MS));
         }
+        if (d.refresh) this.lastRefresh = this.now();
         const t0 = this.now();
         const r = await this.io.write(target, d.on ? d.rgb : [254, 0, 0], d.on ? d.hold : 0, d.on, d.on ? lvl(d) : 100);   // off: as car-tested (colour ignored)
         const at = this.now();
@@ -169,6 +203,7 @@ class Lights {
             if (target === 0) this.stats.group++;
             ids.forEach((id) => {
                 this.failAt.delete(id);
+                this.resend.delete(id);
                 if (d.confirm) this.confirmAt.delete(id);
                 else if (recolour && d.owner === 'base') { this.confirmAt.set(id, at + CONFIRM_MS); setTimeout(() => this.kick(), CONFIRM_MS + 20); }
                 else if (!d.on || d.owner !== 'base') this.confirmAt.delete(id);
@@ -199,7 +234,7 @@ class Lights {
     status() {
         const own = {};
         OWNERS.forEach((o) => { if (this.layers[o].size) own[o] = Array.from(this.layers[o].keys()); });
-        return { pending: this.pending().length, busy: this.busy, paused: this.paused, owners: own, base: this.base.size,
+        return { resend: this.resend.size, pending: this.pending().length, busy: this.busy, paused: this.paused, owners: own, base: this.base.size,
             group: this.opt.group, offFirst: this.opt.offFirst, writes: this.stats.writes, failed: this.stats.failed,
             groupWrites: this.stats.group, lastMs: this.stats.lastMs };
     }

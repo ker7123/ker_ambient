@@ -29,7 +29,7 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     client.on('data', c => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { status = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); } });
     await until(() => status && !status.task, 'probe done');
     assert.equal(status.config.features.autoApply, true);
-    assert.deepEqual(status.config.light, { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 });
+    assert.deepEqual(status.config.light, { day: 100, night: 40, nightAuto: true, method: 'byte', low: 0 });
     assert.equal(status.config.features.blink, 'level');
     send({ cmd: 'brightness', method: 'rgb' });
     await until(() => status.config.light.method === 'rgb', 'rgb method');
@@ -60,11 +60,11 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     const from = logs.length;
     send({ cmd: 'turn', on: true });
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
-    await until(() => /FAKE BDC 14 ON 254,90,0 L10[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(from).join('')), 'turn: amber 100 -> 10 -> 100 by byte');
+    await until(() => /FAKE BDC 14 ON 254,90,0 L0[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(from).join('')), 'turn: amber 100 -> 0 -> 100 by byte');
     {
         const t = logs.slice(from).join('');
         const blink = t.slice(t.indexOf('FAKE BDC 14 ON 254,90,0'));
-        assert(!/FAKE BDC 14 OFF/.test(blink.slice(0, blink.lastIndexOf('L10'))), 'turn blink must not switch the light off');
+        assert(!/FAKE BDC 14 OFF/.test(blink.slice(0, blink.lastIndexOf('L0'))), 'turn blink must not switch the light off');
     }
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'BEIDE_BLINKER_AUS' } });
     await until(() => lastOn(14) === 'FAKE BDC 14 ON 224,128,3 L10', 'back to the dimmed colour');
@@ -84,10 +84,19 @@ const lastOn = id => { const m = logs.join('').match(new RegExp('FAKE BDC ' + id
     assert(/bright F2[^\n]*: OK|bright F2[^\n]*6E/.test(c) || /bright F2/.test(c), 'F2 sent');
     send({ cmd: 'brightness', low: 0 });
     await until(() => status.config.light.low === 0, 'low 0%');
+    // 0.8.1: the BDC silent for a while (engine stop at a standstill): every light is sent again afterwards
+    await until(() => !status.task && status.lights.pending === 0, 'quiet');
+    f2 = logs.length;
+    send({ cmd: 'fakeMute', ms: 2500 });
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'RECHTS_EIN' } });
+    await until(() => heard('BDC answers again', f2), 'silence noticed');
+    send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'BEIDE_BLINKER_AUS' } });
+    const f3 = logs.findIndex((l, i) => i >= f2 && l.includes('lights sent again'));
+    await until(() => Array.from({ length: 18 }, (v, i) => i + 1).every((id) => heard('FAKE BDC ' + id + ' ON 224,128,3', f3)), 'all 18 sent again');
     // settings kept
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'config.json'), 'utf8'));
     assert.deepEqual(saved.light, { day: 40, night: 10, nightAuto: true, method: 'byte', low: 0 });
-    assert.equal(saved.rev, 3);
+    assert.equal(saved.rev, 4);
     console.log('PASS: auto colours at engine start, brightness by colour and by byte, night with the dipped beam, warnings 100%');
     child.kill('SIGTERM');
 })().catch(e => { console.error(e); child.kill('SIGKILL'); process.exitCode = 1; });

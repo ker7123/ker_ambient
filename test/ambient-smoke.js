@@ -123,13 +123,13 @@ async function test() {
     send({ cmd: 'pdc', on: false });
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'PDC off restores the user colour');
 
-    // turn signal (0.7.6 default 'level'): amber stays on, the brightness byte goes 100 / 10, never off while blinking
+    // turn signal (0.7.6 default 'level'): amber stays on, the brightness byte goes 100 / 0, never off while blinking
     start = logs.length;
     send({ cmd: 'turn', on: true });
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'LINKS_EIN' } });
-    await until(() => /FAKE BDC 14 ON 254,90,0 L10[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(start).join('')), 'level mode blink');
+    await until(() => /FAKE BDC 14 ON 254,90,0 L0[\s\S]*FAKE BDC 14 ON 254,90,0[\r\n]/.test(logs.slice(start).join('')), 'level mode blink');
     {
-        const t = logs.slice(start).join(''), b = t.slice(t.indexOf('FAKE BDC 14 ON 254,90,0'), t.lastIndexOf('L10'));
+        const t = logs.slice(start).join(''), b = t.slice(t.indexOf('FAKE BDC 14 ON 254,90,0'), t.lastIndexOf('L0'));
         assert(!/FAKE BDC 14 OFF/.test(b), 'level mode must not switch off');
     }
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
@@ -171,11 +171,20 @@ async function test() {
     warn(0);
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'warning clears to the user colour');
 
-    // door: upper and lower red, then the user colour
+    // door: top line breathes red (0.8.1), the other three stay red, then the user colour
     start = logs.length;
     send({ cmd: 'door', on: true });
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 1 } });
-    await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 254,0,0 L10', start)), 'open door lights red (byte 10%)');
+    await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 254,0,0', start)), 'open door lights red');
+    {
+        // only the top line breathes (test/door-fade.js has the pace), the others steady, nothing switched off
+        await delay(1500);
+        const at = logs.length;
+        await delay(4200);
+        const t = logs.slice(at).join('');
+        assert((t.match(/FAKE BDC 3 ON 254,0,0/g) || []).length >= 15, 'door top line fades');
+        assert(!/FAKE BDC (1|2|8) ON 254,0,0 L/.test(t) && !/FAKE BDC (1|2|3|8) OFF/.test(t), 'others steady, nothing off');
+    }
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 0 } });
     await until(() => last(1) === 'FAKE BDC 1 ON ' + color(colors.frontRightLower) && last(2) === 'FAKE BDC 2 ON ' + color(colors.frontRightUpper), 'door closed restores');
 

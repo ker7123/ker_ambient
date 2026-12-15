@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.8.0: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.8.1: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
@@ -9,6 +9,9 @@
 //   - 0.7.6: car test 2026-12-14: a light that is on takes a new brightness byte (A, C worked) but ignores a new
 //     colour (B: no change). So the turn signal, blind spot and door warnings blink / fade by the brightness byte
 //     with the light left on (no gap for the car's own colour), and the user's brightness uses the byte too.
+//   - 0.8.1: car test 2026-12-15: the dark half of a blink is 0% (no car colour, fully dark). The BDC goes silent for
+//     5-14 s whenever the engine stops at a standstill: afterwards every light is sent again (lights.js resync).
+//     An open door's top line breathes red (2.5 s a round), its other lights stay red.
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON):
 //   app -> service {"cmd":"status"}
@@ -38,7 +41,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -97,12 +100,12 @@ const config = {
     slots: [[215, 110, 20], [144, 224, 144], [0, 32, 254]],
     cabin: {},
     scenes: [null, null, null],
-    rev: 3,   // 0.7.6: rev 2 (older ones move to blink 'level' and method 'byte' once); 0.7.8: rev 3 (blink back to 'level' once)
+    rev: 4,   // 0.8.1: rev 4 (dark half 0% once); 0.7.6: rev 2 (older ones move to blink 'level' and method 'byte' once); 0.7.8: rev 3 (blink back to 'level' once)
     features: { pdc: false, lca: false, door: false, group: false, liveColor: false, blink: 'level', autoApply: true },
     // 0.7.4: brightness of the user's colours only, in %. method 'rgb' scales the colour, 'byte' sends the
     // command's brightness byte (car test decides which works)
     // 0.7.6: low = the dark half of a warning blink (turn, blind spot) by the brightness byte, in %
-    light: { day: 100, night: 40, nightAuto: true, method: 'byte', low: 10 },
+    light: { day: 100, night: 40, nightAuto: true, method: 'byte', low: 0 },
     tests: []   // 0.8.0: the tests picked in the centre app's 테스트 tab, in the order picked
 };
 const LOWS = [0, 1, 5, 10, 20];   // 0.7.7: 0 = dark with the light still on (if the car keeps it ours)
@@ -149,13 +152,15 @@ function loadConfig() {
                 config.light.night = cleanLevel(raw.light.night, 40);
                 config.light.nightAuto = raw.light.nightAuto !== false;
                 config.light.method = raw.light.method === 'rgb' ? 'rgb' : 'byte';
-                config.light.low = LOWS.indexOf(raw.light.low) >= 0 ? raw.light.low : 10;
+                config.light.low = LOWS.indexOf(raw.light.low) >= 0 ? raw.light.low : 0;
             }
             // 0.7.6: the car took the brightness byte (test 2026-12-14): older configs move to it once
-            if (raw.rev !== 2 && raw.rev !== 3) { config.features.blink = 'level'; config.light.method = 'byte'; migrated = true; }
+            if (!(raw.rev >= 2)) { config.features.blink = 'level'; config.light.method = 'byte'; migrated = true; }
             // 0.7.8: the car test 2026-12-14 picked 'level' (the left button) as the only clearly visible blink;
             // the buttons were tried in turn and 'dim' was left saved, so a rev 2 config goes back to 'level' once
             else if (raw.rev === 2) { config.features.blink = 'level'; migrated = true; }
+            // 0.8.1: the car test 2026-12-15 (video) picked 100 / 0%: older configs move to 0% once
+            if (!(raw.rev >= 4)) { config.light.low = 0; migrated = true; }
             if (Array.isArray(raw.tests)) config.tests = raw.tests.filter((t) => typeof t === 'string' && t.length < 40).slice(0, 40);
             if (Array.isArray(raw.scenes)) {
                 config.scenes = config.scenes.map((empty, idx) => {
@@ -180,7 +185,7 @@ function saveConfig() {
     }
 }
 loadConfig();
-if (migrated) { saveConfig(); log('config moved to rev ' + config.rev + ': blink ' + config.features.blink + ', brightness by ' + config.light.method); }
+if (migrated) { saveConfig(); log('config moved to rev ' + config.rev + ': blink ' + config.features.blink + ', brightness by ' + config.light.method + ', dark half ' + config.light.low + '%'); }
 
 /* ------------------------------------------------------------------ the transport */
 let link = null, linkState = 'starting', avail = false;
@@ -221,6 +226,8 @@ function connect() {
 /* ------------------------------------------------------------------ requests (only these can leave) */
 const ALLOWED = (sid, d) =>
     (sid === 0x2E && ((d[0] === 0xDA && d[1] === 0x5E) || (d[0] === 0xE3 && d[1] === 0xD1)) && d.length === 9) ||
+    // 0.8.1, test menu only: the BDC's own open-door warning (doors 0x23-0x26), 1-5 s; never 0 s (may mean for ever)
+    (sid === 0x2E && d[0] === 0x48 && d[1] === 0x04 && d.length === 4 && d[2] >= 0x23 && d[2] <= 0x26 && d[3] >= 1 && d[3] <= 5) ||
     (sid === 0x22 && d.length === 2) ||
     (sid === 0x10 && d.length === 1 && (d[0] === 0x01 || d[0] === 0x03)) ||
     (sid === 0x3E && d.length === 1 && d[0] === 0x80);
@@ -228,6 +235,19 @@ const NRC = { 0x11: 'service not supported', 0x12: 'sub-function not supported',
     0x22: 'conditions not correct', 0x31: 'out of range', 0x33: 'security access denied', 0x7E: 'not in this session',
     0x7F: 'not in this session' };
 let tasu = null;
+// 0.8.1: the BDC stops answering for 5-14 s when the engine stops at a standstill (log 2026-12-15, every time), and
+// our lights may be the car's own colour afterwards. The first answer after a silence sends them all again.
+let silentSince = 0;
+function heardBdc(r) {
+    if (!r || r.verdict === 'SKIPPED') return r;
+    if (!r.uds) { if (!silentSince) { silentSince = Date.now() - (r.ms || 0); log('BDC silent'); } }
+    else if (silentSince) {
+        const s = Math.round((Date.now() - silentSince) / 100) / 10;
+        silentSince = 0;
+        lights.resync('BDC answers again after ' + s + ' s');
+    }
+    return r;
+}
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 async function req(sid, data, ms) {
     if (!ALLOWED(sid, data)) throw new Error('not allowed: ' + hex(sid) + ' ' + hexs(data));
@@ -235,6 +255,7 @@ async function req(sid, data, ms) {
     for (let i = 0; i < 100 && !avail; i++) await sleep(300);
     let r = await tasu.request(BDC, sid, data, ms);
     if (/unavailable/i.test(r.verdict)) { await sleep(2000); r = await tasu.request(BDC, sid, data, ms); }
+    heardBdc(r);
     const u = r.uds;
     r.ok = !!u && u[0] === sid + 0x40;
     r.nrc = u && u[0] === 0x7F ? u[2] : null;
@@ -722,7 +743,37 @@ async function tRestore(twice) {
     await tWait(5000);
     return 'blink ' + s + '; back ' + r1.text + ' ' + r1.ms + ' ms' + (r2 ? ', again ' + r2.text + ' ' + r2.ms + ' ms' : '') + ' - blue stayed?';
 }
+// 0.8.1: the BDC's own open-door warning, one command and the BDC moves the door's lights itself (2E 48 04 <mode> <s>;
+// modes as in BMW's BDC_G05 description, found by ambient_config, MIT). The door itself need not be open. Our colours
+// on that door are given back first (they would cover it); 4 s, renewed once after 3 s, ends by itself. Only in P.
+const CAR_DOOR = { frontLeft: 0x23, rearLeft: 0x24, frontRight: 0x25, rearRight: 0x26 };
+async function tCarDoor(key, name) {
+    if (gearPos !== 'P') return 'not sent: only in P (gear ' + (gearPos || '?') + ')';
+    for (const id of doorIds[key]) { if (stopFlag) return 'not sent'; await tOff(id); }
+    await tWait(500);
+    const out = [];
+    for (let i = 0; i < 2 && !stopFlag && gearPos === 'P'; i++) {
+        now = '차 내장 경고 · ' + name + ' (부드러운 빨강? 다른 동작?)'; push();
+        const r = await req(0x2E, [0x48, 0x04, CAR_DOOR[key], 4]);
+        out.push(r.text + ' ' + r.ms + ' ms');
+        if (!r.ok) break;
+        await tWait(i ? 5000 : 3000);
+    }
+    return 'BDC door warning ' + out.join(', ') + ' - smooth red on this door?';
+}
 const TESTS = {
+    carDoorFL: () => tCarDoor('frontLeft', '운전석 문'),
+    carDoorFR: () => tCarDoor('frontRight', '조수석 문'),
+    carDoorRL: () => tCarDoor('rearLeft', '왼쪽 뒷문'),
+    carDoorRR: () => tCarDoor('rearRight', '오른쪽 뒷문'),
+    doorFade: async () => {
+        await tBlinkPrep();
+        now = '앱 그라데이션 · 2.5초 주기 3번'; push();
+        const t0 = Date.now(), ms = [];
+        await set(T_ID, DOOR_RED, 5, true, 100);
+        while (!stopFlag && Date.now() - t0 < 3 * DOOR_ROUND[1]) ms.push((await set(T_ID, DOOR_RED, 5, true, doorLevel(Date.now() - t0, DOOR_ROUND[1]))).ms);
+        return (ms.length / 3).toFixed(1) + ' levels a round, reply ' + spread(ms) + ' ms - smooth enough?';
+    },
     blinkLevel: async () => { await tBlinkPrep(); return tBlinkFixed('밝기 값 100↔' + config.light.low + '% · 0.64초 박자 8번', 8, tBright(100), tBright(config.light.low)); },
     // the new way: the next command goes out as soon as the BDC answered the last one (never before 320 ms)
     blinkPaced: async () => {
@@ -842,6 +893,7 @@ async function probe() {
 // the light from going back to the car's own colour between blinks (still to be confirmed on the car).
 const TURN_IDS = { right: [FRONT_UPPER.right], left: [FRONT_UPPER.left], both: [FRONT_UPPER.right, FRONT_UPPER.left] };
 const AMBER = [254, 90, 0];
+const WARN_HOLD = 5;   // 0.8.1: s (was 2): a slow reply or a read in between no longer lets the car's own colour in
 const TURN_FILE = path.join(STATE, 'turn');
 let turnEnabled = true;
 try { turnEnabled = fs.readFileSync(TURN_FILE, 'utf8').trim() !== '0'; } catch (e) {}
@@ -873,9 +925,10 @@ function turnPhase() {
     const bright = turnLevel(elapsed) === 100;
     const mode = config.features.blink;
     TURN_IDS[turnDir].forEach((id) => {
-        if (bright) lights.want('turn', id, AMBER, 2, 100);
-        else if (mode === 'level') lights.want('turn', id, AMBER, 2, config.light.low);
-        else lights.want('turn', id, mode === 'dim' ? dim(AMBER, 1) : null, 2);
+        // 0.8.1: the first flash is bright whatever the phase: dark (0%) until the amber is on would only delay it
+        if (bright || (mode === 'level' && !lights.shows(id, AMBER))) lights.want('turn', id, AMBER, WARN_HOLD, 100);
+        else if (mode === 'level') lights.want('turn', id, AMBER, WARN_HOLD, config.light.low);
+        else lights.want('turn', id, mode === 'dim' ? dim(AMBER, 1) : null, WARN_HOLD);
     });
     turnTimer = setTimeout(turnPhase, Math.max(10, 320 - elapsed % 320));
 }
@@ -909,21 +962,25 @@ const lca = new LaneChangeLights({
         if (!stillWanted()) return false;
         if (seconds) log('LCA lamp ' + id + ' ' + hexs(rgb));
         // blink dark phase as the turn signal (0.7.6: same colour, low brightness byte)
-        if (seconds > 0) lights.want('lca', id, rgb, 2, 100);
-        else if (config.features.blink === 'level') lights.want('lca', id, rgb, 2, config.light.low);
-        else lights.want('lca', id, config.features.blink === 'dim' ? dim(rgb, 1) : null, 2);
+        if (seconds > 0) lights.want('lca', id, rgb, WARN_HOLD, 100);
+        else if (config.features.blink === 'level') lights.want('lca', id, rgb, WARN_HOLD, config.light.low);
+        else lights.want('lca', id, config.features.blink === 'dim' ? dim(rgb, 1) : null, WARN_HOLD);
         return true;
     },
     restore: async id => { lights.clear('lca', id); return true; }
 });
 // Only read the mirror state while a fresh engine-running sample is present.
 let engineRpmAt = null, engineRpm = 0;
-let lastRunAt = 0;
+let lastRunAt = 0, engineStopped = false;
 function engineSample(value) {
     const raw = value && value.actualValueRPMEngineCrankshaft;
     engineRpm = typeof raw === 'number' && raw > 0 && raw < 65535 ? raw * 0.25 : 0;
     engineRpmAt = engineRpm > 0 ? Date.now() : null;
-    if (engineRpm > 0) lastRunAt = Date.now();
+    if (raw === 0) engineStopped = true;
+    if (engineRpm > 0) {
+        lastRunAt = Date.now();
+        if (engineStopped) { engineStopped = false; lights.resync('engine started again'); }
+    }
 }
 let fakeEngine = false;   // test stand-in only (KER_AMBIENT_FAKE)
 function engineRunning() {
@@ -938,37 +995,55 @@ function carInUse() {
 // D347 reads share the serial link with the light writes: they go in when no light waits, else at most every 1.2 s.
 const lcaReader = new BdcLcaReader({
     now: Date.now,
-    wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && carInUse(),
+    wanted: () => !process.env.KER_AMBIENT_FAKE && lca.enabled && !!tasu && avail && !stopFlag && carInUse() &&
+        !(gearPos === 'P' && doorShown.size),   // 0.8.1: parked with a door open: the link is for the door's fade
     canRead: () => !task && lights.readAllowed(),
-    read: () => { lights.markRead(); return tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, () => !task && !stopFlag); },
+    read: () => { lights.markRead(); return tasu.request(BDC, 0x22, [0xD3, 0x47], 1000, () => !task && !stopFlag).then(heardBdc); },
     publish: sides => lca.receiveSides(sides, 'BDC D347'),
     clear: () => lca.availability(false),
     log: log
 });
 // Door alerts are supplemental and opt-in. Never issue a vehicle locking command.
-// An open door's upper and lower lights fade red 10..100% in steps (one level every 1.6 s), never off while open.
-// 0.7.6: the fade is the brightness byte on a red that stays on (by colour each step needed an off = car colour gap).
+// An open door: its top line breathes red (100% -> 0 -> 100% in 2.5 s), its other three lights stay red.
+// 0.8.1: was a fade of all four (one level every 1.6 s, 9.6 s a round): one command takes ~200 ms, so only one light can
+// fade smoothly (~12 levels a round). The level is always the one of this moment: a slow reply makes one step bigger,
+// nothing queues up behind it. More doors share the commands, so their round is longer.
 const doorIds = { frontLeft: [13, 14, 11, 12], frontRight: [2, 3, 1, 8], rearLeft: [16, 17, 15, 18], rearRight: [5, 6, 4, 7] };
-const DOOR_LEVELS = [10, 25, 60, 100, 60, 25];
-let doorOpen = {}, doorAvailable = false, doorAnchor = 0;
+const DOOR_TOP = { frontLeft: 14, frontRight: 3, rearLeft: 17, rearRight: 6 };
+const DOOR_RED = [254, 0, 0], DOOR_STEADY_HOLD = 20, DOOR_NEXT_MS = 500;
+const DOOR_ROUND = [0, 2500, 3500, 4500, 4500];   // ms a round, by the number of open doors
+let doorOpen = {}, doorAvailable = false, doorAnchor = 0, doorNextAt = 0;
+// even steps to the eye, not in the byte: the eye sees 50% as rather bright
+function doorLevel(t, round) { return Math.round(100 * Math.pow(Math.abs(1 - 2 * (t % round) / round), 1.6)); }
 const doorShown = new Set();
 function receiveDoors(raw) {
     const sample = doorSample(raw);
     if (!sample) return;
-    const wasOpen = Object.keys(doorOpen).some((k) => doorOpen[k]);
+    const before = JSON.stringify(doorOpen);
     Object.assign(doorOpen, sample); doorAvailable = true;
-    if (!wasOpen && Object.keys(doorOpen).some((k) => doorOpen[k])) doorAnchor = Date.now();
-    log('Doors ' + JSON.stringify(doorOpen)); push();
+    if (JSON.stringify(doorOpen) !== before) { log('Doors ' + JSON.stringify(doorOpen)); push(); }   // the car repeats it all the time
     doorTick();
 }
 function doorTick() {
-    const wanted = new Set();
-    if (config.features.door && doorAvailable && !stopFlag) Object.keys(doorIds).forEach(key => { if (doorOpen[key]) doorIds[key].forEach(id => wanted.add(id)); });
+    const wanted = new Set(), tops = [];
+    if (config.features.door && doorAvailable && !stopFlag) Object.keys(doorIds).forEach(key => {
+        if (doorOpen[key]) { tops.push(DOOR_TOP[key]); doorIds[key].forEach(id => wanted.add(id)); }
+    });
     Array.from(doorShown).forEach((id) => { if (!wanted.has(id)) { lights.clear('door', id); doorShown.delete(id); } });
     if (!wanted.size) return;
-    const level = DOOR_LEVELS[Math.floor(Math.max(0, Date.now() - doorAnchor) / 1600) % DOOR_LEVELS.length];
-    wanted.forEach((id) => { lights.want('door', id, [254, 0, 0], 6, level); doorShown.add(id); });
+    const now = Date.now();
+    const want = (id, hold, lv) => { lights.want('door', id, DOOR_RED, hold, lv); doorShown.add(id); };
+    // top lines first and bright (the quick reaction), then they breathe; the other lights come in one by one in between
+    tops.forEach((id) => { if (!doorShown.has(id)) { doorAnchor = 0; want(id, WARN_HOLD, 100); } });
+    const ours = (ids) => ids.filter((id) => lights.owner(id) === 'door');   // a blind spot warning keeps its light
+    if (!ours(tops).every((id) => lights.shows(id, DOOR_RED))) return;
+    if (!doorAnchor) { doorAnchor = now; doorNextAt = now + DOOR_NEXT_MS; }
+    const next = Array.from(wanted).find((id) => !doorShown.has(id));
+    if (next !== undefined && now >= doorNextAt) { want(next, DOOR_STEADY_HOLD, 100); doorNextAt = now + DOOR_NEXT_MS; }
+    const level = doorLevel(now - doorAnchor, DOOR_ROUND[tops.length]);
+    tops.forEach((id) => want(id, WARN_HOLD, level));
 }
+setInterval(() => { if (doorShown.size) doorTick(); }, 40);
 function setFeature(name, on) {
     const previous = config.features[name];
     config.features[name] = on;
@@ -1076,6 +1151,7 @@ function command(m) {
     else if (m.cmd === 'lca' && typeof m.on === 'boolean') setFeature('lca', m.on);
     else if (m.cmd === 'door' && typeof m.on === 'boolean') setFeature('door', m.on);
     else if (m.cmd === 'fakeDoor' && process.env.KER_AMBIENT_FAKE) receiveDoors(m.v);
+    else if (m.cmd === 'fakeMute' && process.env.KER_AMBIENT_FAKE) require('./fake_bdc').mute(m.ms | 0);
     else if (m.cmd === 'fakeEngine' && process.env.KER_AMBIENT_FAKE) fakeEngine = !!m.on;
     else if (m.cmd === 'fakeGear' && process.env.KER_AMBIENT_FAKE) gearSample({ dummy4: m.pos });
     else if (m.cmd === 'zoneTest' && CABIN_KEYS.includes(m.zone)) run('zone test', () => testCabinZone(m.zone));

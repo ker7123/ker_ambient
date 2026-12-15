@@ -53,7 +53,7 @@ async function start() {
     assert.equal(status.tests.run, null);
     const out = logs.slice(from).join('');
     // the paced blink: 16 commands on ID 14, all with the light on (no off between)
-    assert(/FAKE BDC 14 ON 254,90,0 L10/.test(out), 'dark half by the brightness byte');
+    assert(/FAKE BDC 14 ON 254,90,0 L0/.test(out), 'dark half by the brightness byte');
     assert(out.includes('FAKE BDC 0 ON 0,32,254'), 'ID 0 blue');
     const results = fs.readFileSync(path.join(state, 'results.txt'), 'utf8');
     ['colorOffFirst', 'blinkPaced', 'allBus2', 'probe'].forEach(t => assert(results.includes('test ' + t + ': '), t + ' in results.txt'));
@@ -65,6 +65,21 @@ async function start() {
     send({ cmd: 'stop' });
     await until(() => !status.task && status.tests.results.brightSteps && /stopped/.test(status.tests.results.brightSteps.text), 'stopped');
     assert(!status.tests.results.restoreTwice, 'the rest is not run after stop');
+
+    // 0.8.1: the BDC's own door warning: only in P, the door's four lights given back first, two 4 s commands
+    await until(() => heard('all lights back to normal'), 'stop finished'); await delay(300);
+    send({ cmd: 'fakeGear', pos: 'D' });
+    send({ cmd: 'testRun', ids: ['carDoorFL'] });
+    await until(() => !status.task && status.tests.results.carDoorFL, 'refused in D');
+    assert.match(status.tests.results.carDoorFL.text, /not sent: only in P/);
+    assert(!heard('2E 48 04'), 'nothing sent in D');
+    send({ cmd: 'fakeGear', pos: 'P' });
+    send({ cmd: 'testRun', ids: ['carDoorFL', 'doorFade'] });
+    await until(() => !status.task && status.tests.results.doorFade, 'door tests', 60000);
+    const all = logs.join('');
+    assert.equal((all.match(/2E 48 04 23 04 -> 6E/g) || []).length, 2, 'two commands');
+    assert.match(status.tests.results.carDoorFL.text, /door warning OK/);
+    assert.match(status.tests.results.doorFade.text, /levels a round/);
 
     console.log('ambient-tests: all OK');
     client.destroy(); child.kill('SIGKILL');
