@@ -4,7 +4,7 @@
 const FRONT_UPPER = { left: 14, right: 3 };
 const SIDES = Object.keys(FRONT_UPPER);
 // 0.8.1: a car in the blind spot is yellow (was 224,128,3, too close to the turn signal's 254,90,0)
-const YELLOW = [254, 190, 0], RED = [254, 0, 0];
+const YELLOW = [254, 230, 0], RED = [254, 0, 0];
 const FRESH_MS = 3000, FLASH_MS = 450, HOLD_SEC = 2, REFRESH_MS = 1300;
 const ACTIVE = [9, 11, 'FUNCTION_ACTIVE', 'FUNCTION_ACTIVE_REDUCED'];
 const NAMES = {

@@ -15,10 +15,11 @@ const L = new Lights({
     write: async (id, rgb, sec, on, level) => {
         if (Date.now() < mutedTill) { await sleep(3000); silent = true; return { ok: false, text: 'no reply', ms: 3000 }; }
         await sleep(200);
-        if (!on) car.delete(id);
+        if (id === 0) ids.forEach((i) => car.set(i, { rgb: rgb.slice(), level: level, till: Date.now() + sec * 1000 }));
+        else if (!on) car.delete(id);
         else if (shows(id) === 'car') car.set(id, { rgb: rgb.slice(), level: level, till: Date.now() + sec * 1000 });
         else { const c = car.get(id); c.level = level; c.till = Date.now() + sec * 1000; }        // lit: new colour ignored
-        if (silent) { silent = false; if (L.resync) L.resync('test'); }                             // as ambient.js heardBdc
+        if (silent) { silent = false; if (L.renewAll) L.renewAll('test'); else if (L.resync) L.resync('test'); }                             // as ambient.js heardBdc
         return { ok: true, ms: 200 };
     },
     ready: () => true, baseRefreshOk: () => true, log: () => {}

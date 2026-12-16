@@ -79,7 +79,7 @@ async function start() {
     const all = logs.join('');
     assert.equal((all.match(/2E 48 04 23 04 -> 6E/g) || []).length, 2, 'two commands');
     assert.match(status.tests.results.carDoorFL.text, /door warning OK/);
-    assert.match(status.tests.results.doorFade.text, /levels a round/);
+    assert.match(status.tests.results.doorFade.text, /done after its time/);
 
     console.log('ambient-tests: all OK');
     client.destroy(); child.kill('SIGKILL');

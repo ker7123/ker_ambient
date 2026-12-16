@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// ker-ambient 0.8.1: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
+// ker-ambient 0.8.2: ker7123's own ambient light functions on his G02 X4. Background service from boot (Node 8, root).
 //   - Turn signal: front door top line (ID 3 right, 14 left; both for hazards) blinks amber (640 ms, 320 on / 320 off).
 //   - Upper / Lower 2-zone RGB control (0..254) with 3 persistent saved slots in /var/opt/ker-ambient/config.json.
 //   - Every RGB channel is capped at 254 when sent (255 is lost on the car; 254 works).
@@ -11,7 +11,7 @@
 //     with the light left on (no gap for the car's own colour), and the user's brightness uses the byte too.
 //   - 0.8.1: car test 2026-12-15: the dark half of a blink is 0% (no car colour, fully dark). The BDC goes silent for
 //     5-14 s whenever the engine stops at a standstill: afterwards every light is sent again (lights.js resync).
-//     An open door's top line breathes red (2.5 s a round), its other lights stay red.
+//     An open door's top line blinks red as the turn signal, its other lights stay red.
 //
 // Control: /dev/shm/ker-ambient/ctl.sock (newline JSON):
 //   app -> service {"cmd":"status"}
@@ -41,7 +41,7 @@ const { BdcLcaReader } = require('./lca-bdc');
 const { turnLevel, dim, doorSample, pdcActive } = require('./turn-profile');
 const { Lights, IDS } = require('./lights');
 
-const VERSION = '0.8.1';
+const VERSION = '0.8.2';
 const STATE = process.env.KER_AMBIENT_STATE || '/var/opt/ker-ambient';
 const CATALOG = process.env.KER_AMBIENT_CATALOG || '/etc/oap/someip/someip-interfaces.json';
 const SOMEIP_NODE = process.env.KER_AMBIENT_SOMEIP || '/usr/lib/someip.node';
@@ -244,7 +244,7 @@ function heardBdc(r) {
     else if (silentSince) {
         const s = Math.round((Date.now() - silentSince) / 100) / 10;
         silentSince = 0;
-        lights.resync('BDC answers again after ' + s + ' s');
+        lights.renewAll('BDC answers again after ' + s + ' s');
     }
     return r;
 }
@@ -768,11 +768,8 @@ const TESTS = {
     carDoorRR: () => tCarDoor('rearRight', '오른쪽 뒷문'),
     doorFade: async () => {
         await tBlinkPrep();
-        now = '앱 그라데이션 · 2.5초 주기 3번'; push();
-        const t0 = Date.now(), ms = [];
-        await set(T_ID, DOOR_RED, 5, true, 100);
-        while (!stopFlag && Date.now() - t0 < 3 * DOOR_ROUND[1]) ms.push((await set(T_ID, DOOR_RED, 5, true, doorLevel(Date.now() - t0, DOOR_ROUND[1]))).ms);
-        return (ms.length / 3).toFixed(1) + ' levels a round, reply ' + spread(ms) + ' ms - smooth enough?';
+        await tOff(); await tWait(250);
+        return tBlinkFixed('문 열림 빨강 100↔' + config.light.low + '% · 0.64초 박자 8번', 8, () => set(T_ID, DOOR_RED, 5, true, 100), () => set(T_ID, DOOR_RED, 5, true, config.light.low));
     },
     blinkLevel: async () => { await tBlinkPrep(); return tBlinkFixed('밝기 값 100↔' + config.light.low + '% · 0.64초 박자 8번', 8, tBright(100), tBright(config.light.low)); },
     // the new way: the next command goes out as soon as the BDC answered the last one (never before 320 ms)
@@ -819,7 +816,7 @@ const TESTS = {
     },
     // 0.8.1: which yellow is clearly not the turn signal's orange (and not greenish)?
     lcaYellow: async () => {
-        const list = [['깜빡이 주황', T_AMBER], ['노랑 1 (지금 측후방)', YELLOW], ['노랑 2 (더 주황 쪽)', [254, 150, 0]], ['노랑 3 (더 초록 쪽)', [254, 230, 0]]];
+        const list = [['깜빡이 주황', T_AMBER], ['노랑 1 (0.8.1 측후방)', [254, 190, 0]], ['노랑 2 (더 주황 쪽)', [254, 150, 0]], ['노랑 3 (지금 측후방)', YELLOW]];
         for (const [name, rgb] of list) { if (stopFlag) break; await tOff(); await tWait(250); await tStep(name + ' ' + rgb.join(','), rgb, 100, 3000); }
         return 'amber, yellow 1 / 2 / 3 - which one?';
     },
@@ -911,11 +908,23 @@ function setTurnEnabled(on) {
     if (!turnEnabled && turnDir) turnStop();
     push();
 }
+// 0.8.2: the car gives every light back to its own colour the moment the turn signal starts (car check 2026-12-16),
+// whether we blink or not: all of them again at the start, and once more after the end in case it does so there too.
+let indicatorDir = null, indicatorTimer = null;
+function indicatorChanged(dir) {
+    if (dir === indicatorDir) return;
+    indicatorDir = dir;
+    if (indicatorTimer) { clearTimeout(indicatorTimer); indicatorTimer = null; }
+    if (task) return;
+    if (dir) lights.renewAll('turn signal ' + dir);
+    else indicatorTimer = setTimeout(() => { indicatorTimer = null; if (!task) lights.renewAll('turn signal ended'); }, 2000);
+}
 function onIndicators(v) {
     if (!v || typeof v !== 'object') return;
     const d = String(v.statusIndicateDirection || ''), st = String(v.statusIndicateDirectionStop || '');
     const dir = /RECHTS_EIN/.test(d) ? 'right' : /LINKS_EIN/.test(d) ? 'left' : /BEIDE_BLINKER_EIN/.test(d) ? 'both' : null;
     lca.setIndicator(dir);
+    indicatorChanged(dir);
     if (!dir) { if (turnDir) { log('turn signal off'); turnStop(); } return; }
     if (!turnEnabled || !tasu) return;
     if (dir !== turnDir) { log('turn signal ' + dir + ' (' + st + ')'); turnStart(dir); }
@@ -985,7 +994,7 @@ function engineSample(value) {
     if (raw === 0) engineStopped = true;
     if (engineRpm > 0) {
         lastRunAt = Date.now();
-        if (engineStopped) { engineStopped = false; lights.resync('engine started again'); }
+        if (engineStopped) { engineStopped = false; lights.renewAll('engine started again'); }
     }
 }
 let fakeEngine = false;   // test stand-in only (KER_AMBIENT_FAKE)
@@ -1010,17 +1019,16 @@ const lcaReader = new BdcLcaReader({
     log: log
 });
 // Door alerts are supplemental and opt-in. Never issue a vehicle locking command.
-// An open door: its top line breathes red (100% -> 0 -> 100% in 2.5 s), its other three lights stay red.
-// 0.8.1: was a fade of all four (one level every 1.6 s, 9.6 s a round): one command takes ~200 ms, so only one light can
-// fade smoothly (~12 levels a round). The level is always the one of this moment: a slow reply makes one step bigger,
-// nothing queues up behind it. More doors share the commands, so their round is longer.
+// An open door: its top line blinks red as the turn signal (100% / dark, 640 ms a round), its other three lights stay red.
+// 0.8.2: was a soft fade (0.8.1), too slow on the car and too coarse when faster (one command takes 200-300 ms).
+// The level is always the one of this moment, nothing queues up behind a slow reply. More doors share the commands,
+// so their round is longer: each top line needs one command in each half.
 const doorIds = { frontLeft: [13, 14, 11, 12], frontRight: [2, 3, 1, 8], rearLeft: [16, 17, 15, 18], rearRight: [5, 6, 4, 7] };
 const DOOR_TOP = { frontLeft: 14, frontRight: 3, rearLeft: 17, rearRight: 6 };
 const DOOR_RED = [254, 0, 0], DOOR_STEADY_HOLD = 20, DOOR_NEXT_MS = 500;
-const DOOR_ROUND = [0, 2500, 3500, 4500, 4500];   // ms a round, by the number of open doors
+const DOOR_ROUND = [0, 640, 1280, 1920, 2560];   // ms a round, by the number of open doors
 let doorOpen = {}, doorAvailable = false, doorAnchor = 0, doorNextAt = 0;
-// even steps to the eye, not in the byte: the eye sees 50% as rather bright
-function doorLevel(t, round) { return Math.round(100 * Math.pow(Math.abs(1 - 2 * (t % round) / round), 1.6)); }
+function doorLevel(t, round) { return t % round < round / 2 ? 100 : config.light.low; }
 const doorShown = new Set();
 function receiveDoors(raw) {
     const sample = doorSample(raw);
@@ -1039,7 +1047,7 @@ function doorTick() {
     if (!wanted.size) return;
     const now = Date.now();
     const want = (id, hold, lv) => { lights.want('door', id, DOOR_RED, hold, lv); doorShown.add(id); };
-    // top lines first and bright (the quick reaction), then they breathe; the other lights come in one by one in between
+    // top lines first and bright (the quick reaction), then they blink; the other lights come in one by one in between
     tops.forEach((id) => { if (!doorShown.has(id)) { doorAnchor = 0; want(id, WARN_HOLD, 100); } });
     const ours = (ids) => ids.filter((id) => lights.owner(id) === 'door');   // a blind spot warning keeps its light
     if (!ours(tops).every((id) => lights.shows(id, DOOR_RED))) return;

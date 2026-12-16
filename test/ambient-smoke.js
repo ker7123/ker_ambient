@@ -160,29 +160,30 @@ async function test() {
     send({ cmd: 'turn', on: false });
     send({ cmd: 'lca', on: true });
     warn(1);
-    await until(() => heard('FAKE BDC 3 ON 254,190,0', start), 'blind-spot amber');
+    await until(() => heard('FAKE BDC 3 ON 254,230,0', start), 'blind-spot amber');
     start = logs.length;
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'RECHTS_EIN' } });
     await until(() => heard('FAKE BDC 3 ON 254,0,0', start), 'same-side indicator: red');
     await until(() => heard('FAKE BDC 3 OFF', start), 'red blink dark half off');
     send({ cmd: 'fakeIndicators', v: { statusIndicateDirection: 'AUS' } });
     start = logs.length;
-    await until(() => heard('FAKE BDC 3 ON 254,190,0', start), 'indicator off: amber again');
+    await until(() => heard('FAKE BDC 3 ON 254,230,0', start), 'indicator off: amber again');
     warn(0);
     await until(() => last(3) === 'FAKE BDC 3 ON ' + color(colors.frontRightUpper), 'warning clears to the user colour');
 
-    // door: top line breathes red (0.8.1), the other three stay red, then the user colour
+    // door: top line blinks red (0.8.2), the other three stay red, then the user colour
     start = logs.length;
     send({ cmd: 'door', on: true });
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 1 } });
     await until(() => [2, 3, 1, 8].every((id) => heard('FAKE BDC ' + id + ' ON 254,0,0', start)), 'open door lights red');
     {
-        // only the top line breathes (test/door-fade.js has the pace), the others steady, nothing switched off
+        // only the top line blinks (test/door-blink.js has the pace), the others steady, nothing switched off
         await delay(1500);
         const at = logs.length;
         await delay(4200);
         const t = logs.slice(at).join('');
-        assert((t.match(/FAKE BDC 3 ON 254,0,0/g) || []).length >= 15, 'door top line fades');
+        const n = (re) => (t.match(re) || []).length;
+        assert(n(/FAKE BDC 3 ON 254,0,0 L0/g) >= 5 && n(/FAKE BDC 3 ON 254,0,0(?! L)/g) >= 5, 'door top line blinks');
         assert(!/FAKE BDC (1|2|8) ON 254,0,0 L/.test(t) && !/FAKE BDC (1|2|3|8) OFF/.test(t), 'others steady, nothing off');
     }
     send({ cmd: 'fakeDoor', v: { statusDoorSwitchPSD: 0 } });

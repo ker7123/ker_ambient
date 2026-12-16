@@ -46,6 +46,7 @@ class Lights {
         this.failAt = new Map();                // id -> time of the last failed write (back off 3 s)
         this.confirmAt = new Map();             // id -> time to send the same colour once more (0.7.8)
         this.resend = new Set();                // ids to send again as they are (0.8.1, resync)
+        this.renew = null;                      // why, when one ID 0 command is to bring every light back (0.8.2)
         this.lastRefresh = -Infinity;
         this.busy = false;
         this.paused = false;
@@ -91,7 +92,7 @@ class Lights {
     // something else (a test) changed these lights: send their wanted state again
     invalidate(ids) { (ids || IDS).forEach((id) => this.shown.set(id, { on: true, rgb: [-1, -1, -1], hold: 0, at: 0 })); this.kick(); }
     // forget what was sent (e.g. after the car's own reset): only lights that something wants are sent again
-    forget() { this.shown.clear(); this.resend.clear(); }
+    forget() { this.shown.clear(); this.resend.clear(); this.renew = null; }
     // 0.8.1: the BDC was silent, or the engine started again: it may have given our lights back to the car without
     // a word. Every light we hold is sent once more as it is (same colour: no off, so nothing flickers if it was kept).
     resync(why) {
@@ -100,6 +101,29 @@ class Lights {
         this.failAt.clear();
         if (n) this.io.log('lights sent again (' + n + '): ' + why);
         this.kick();
+    }
+    // 0.8.2: the car took every light back at once (car check 2026-12-16: the moment its turn signal starts). One
+    // command to ID 0 brings the user's colour back on all 18 (checked the same day, rear footwells too), then only
+    // the lights that want something else are sent. Without a user colour on every light: one by one, as before.
+    renewAll(why) {
+        if (!IDS.every((id) => this.base.has(id))) { this.resync(why); return; }
+        if (!this.io.baseRefreshOk()) return;
+        this.renew = why;
+        this.kick();
+    }
+    async sendAll() {
+        const why = this.renew; this.renew = null;
+        const count = {}; let best = null;
+        this.base.forEach((b) => { const k = b.rgb.join() + '/' + lvl(b); count[k] = (count[k] || 0) + 1; if (!best || count[k] > count[best.k]) best = { k: k, b: b }; });
+        const b = best.b;
+        const r = await this.io.write(0, b.rgb, 254, true, lvl(b));
+        const at = this.now();
+        this.io.log('all lights ' + b.rgb.join(',') + ' L' + lvl(b) + ' by ID 0 ' + (r.ok ? 'ok' : 'FAILED') + ': ' + why);
+        if (!r.ok) { this.stats.failed++; this.resync(why); return; }
+        this.stats.writes++; this.stats.group++;
+        this.failAt.clear(); this.confirmAt.clear(); this.resend.clear();
+        // 7 and 18 (rear footwells) missed ID 0 in an older check: their own renewal is due as soon as the link is free
+        IDS.forEach((id) => this.shown.set(id, { on: true, rgb: b.rgb.slice(), level: lvl(b), hold: 254, at: GROUP0.indexOf(id) >= 0 ? at : at - BASE_REFRESH_MS }));
     }
     shows(id, rgb, level) { const s = this.shown.get(id); return !!s && s.on && same(s.rgb, rgb) && (level === undefined || lvl(s) === level); }
 
@@ -134,7 +158,7 @@ class Lights {
         out.sort((a, b) => a.d.rank - b.d.rank || ((this.shown.get(a.id) || { at: 0 }).at - (this.shown.get(b.id) || { at: 0 }).at));
         return out;
     }
-    idle() { return !this.busy && this.pending().length === 0; }
+    idle() { return !this.busy && !this.renew && this.pending().length === 0; }
     // the LCA mirror read may go in when no light is waiting, else at most every 1.2 s between writes
     readAllowed() {
         if (this.paused) return false;
@@ -154,6 +178,7 @@ class Lights {
         try {
             for (;;) {
                 if (this.paused || !this.io.ready()) break;
+                if (this.renew) { await this.sendAll(); continue; }
                 const list = this.pending();
                 if (!list.length) break;
                 const first = list[0];
